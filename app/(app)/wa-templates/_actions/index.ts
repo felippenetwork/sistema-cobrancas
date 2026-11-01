@@ -9,7 +9,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { getConta } from '@/lib/conta'
 import { ehMidia, pastaDaConta, resumoDosPassos, schemaPassos, type Passo } from '@/lib/disparo/passos'
-import { lerAcoes, schemaAcoes, type Acao } from '@/lib/disparo/acoes'
+import { schemaAcoes, type Acao } from '@/lib/disparo/acoes'
 
 type Result = { error: string | null; id?: string }
 type Supabase = Awaited<ReturnType<typeof getConta>>['supabase']
@@ -66,15 +66,6 @@ export async function atualizarModeloAction(modeloId: string, input: ModeloEntra
     const r = colunasDoModelo(input, contaId)
     if ('erro' in r) return { error: r.erro ?? 'Dados inválidos.' }
 
-    // Ações de antes da edição: o disparo que ainda usa as do modelo acompanha a mudança.
-    const { data: antes, error: antesErr } = await supabase
-      .from('modelos_wa').select('acoes').eq('id', modeloId).eq('conta_id', contaId).maybeSingle()
-    if (antesErr) {
-      console.error('[modelos] leitura antes de atualizar falhou', { contaId, modeloId, antesErr })
-      return { error: 'Não foi possível salvar o modelo. Tente de novo.' }
-    }
-    if (!antes) return { error: 'Modelo não encontrado.' }
-
     const { data, error } = await supabase
       .from('modelos_wa')
       .update({ ...r.colunas, atualizado_em: new Date().toISOString() })
@@ -88,7 +79,7 @@ export async function atualizarModeloAction(modeloId: string, input: ModeloEntra
     }
     if (!data) return { error: 'Modelo não encontrado.' }
 
-    const ok = await atualizarDisparosEmAberto(supabase, contaId, modeloId, r.colunas.passos, lerAcoes(antes.acoes), r.colunas.acoes)
+    const ok = await atualizarDisparosEmAberto(supabase, contaId, modeloId, r.colunas.passos, r.colunas.acoes)
     revalidatePath('/wa-templates')
     revalidatePath('/disparos')
     if (!ok) return { error: 'O modelo foi salvo, mas o disparo em andamento não foi atualizado. Salve de novo.' }
@@ -99,16 +90,16 @@ export async function atualizarModeloAction(modeloId: string, input: ModeloEntra
 }
 
 /**
- * Leva a mensagem nova para os disparos deste modelo que ainda não terminaram. As ações só
- * mudam no disparo que estava com as mesmas do modelo; se foram trocadas no próprio disparo,
- * ficam como estão. Disparo antigo, sem cópia (passos nulo), já lê o texto do modelo.
+ * Leva a mensagem e as ações novas para os disparos deste modelo que ainda não terminaram — o
+ * modelo salvo vale sempre, mesmo se as ações foram trocadas na criação do disparo. Disparo
+ * antigo, sem cópia (passos nulo), já lê o texto do modelo.
  */
 async function atualizarDisparosEmAberto(
-  supabase: Supabase, contaId: string, modeloId: string, passos: Passo[], acoesAntes: Acao[], acoesNovas: Acao[],
+  supabase: Supabase, contaId: string, modeloId: string, passos: Passo[], acoes: Acao[],
 ): Promise<boolean> {
   const { data: abertos, error } = await supabase
     .from('campanhas_wa')
-    .select('id, passos, acoes')
+    .select('id, passos')
     .eq('conta_id', contaId)
     .eq('modelo_id', modeloId)
     .in('status', [...DISPARO_EM_ABERTO])
@@ -119,10 +110,9 @@ async function atualizarDisparosEmAberto(
 
   let ok = true
   for (const c of (abertos ?? []).filter(c => c.passos !== null)) {
-    const mesmasAcoes = JSON.stringify(lerAcoes(c.acoes)) === JSON.stringify(acoesAntes)
     const { error: updErr } = await supabase
       .from('campanhas_wa')
-      .update(mesmasAcoes ? { passos, acoes: acoesNovas } : { passos })
+      .update({ passos, acoes })
       .eq('id', c.id)
       .eq('conta_id', contaId)
       .in('status', [...DISPARO_EM_ABERTO])

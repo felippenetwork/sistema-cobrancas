@@ -60,10 +60,11 @@ describe('disparo progressivo a partir do modelo', () => {
     expect(db.linhas('campanhas_wa')[0]).toMatchObject({ status: 'enviando', passos: novos.passos, acoes: novos.acoes })
   })
 
-  it('ações trocadas no próprio disparo ficam; a mensagem muda mesmo assim', async () => {
-    await criarProgressivoAction({ ...base, acoes: [{ tipo: 'silenciar', horas: 8 }] })
-    await atualizarModeloAction(MODELO, { nome: 'Sequência', passos: [{ ...texto, texto: 'Mudou' }], acoes: [{ tipo: 'arquivar' }] })
-    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ passos: [{ ...texto, texto: 'Mudou' }], acoes: [{ tipo: 'silenciar', horas: 8 }] })
+  it('ações trocadas na criação do disparo: o modelo salvo depois vale (etiqueta nova entra)', async () => {
+    await criarProgressivoAction({ ...base, acoes: [{ tipo: 'arquivar' }] })
+    const acoes = [{ tipo: 'etiqueta_por' as const, id: 'L1', nome: 'Lead' }, { tipo: 'arquivar' as const }]
+    await atualizarModeloAction(MODELO, { nome: 'Sequência', passos: [{ ...texto, texto: 'Mudou' }], acoes })
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ passos: [{ ...texto, texto: 'Mudou' }], acoes })
   })
 
   it('disparo concluído, cancelado ou de outro modelo não muda', async () => {
