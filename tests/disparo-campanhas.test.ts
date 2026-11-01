@@ -344,6 +344,18 @@ describe('sequência de mensagens (caixinhas)', () => {
     expect(db.linhas('campanha_destinatarios')[0].status).toBe('enviado')
   })
 
+  it('modelo editado no meio do disparo: o próximo contato já recebe a mensagem nova', async () => {
+    const db = cenario({
+      campanha: { tipo: 'normal', mensagem: null, variacoes: [], modelos_wa: null, passos: [PASSOS[0]] },
+      destinatarios: [0, 1].map(i => ({ ...agendado()[0], id: `d${i}`, ordem: i, agendado_para: null, nome: `Pessoa ${i}` })),
+    })
+    mocks.sendText.mockImplementationOnce(async () => {
+      campanha(db).passos = [{ ...PASSOS[0], texto: 'Mudou, {{nome}}' }]
+    })
+    await rodar(db)
+    expect(mocks.sendText.mock.calls.map(c => c[2])).toEqual(['Oi Pessoa 0!', 'Mudou, Pessoa 1'])
+  })
+
   it('mídia vai por link assinado do bucket privado, com {{nome}} na legenda e áudio como voz', async () => {
     const db = comPassos()
     await rodar(db)

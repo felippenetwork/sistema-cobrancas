@@ -52,10 +52,32 @@ describe('disparo progressivo a partir do modelo', () => {
     ])
   })
 
-  it('editar o modelo depois não muda o disparo já criado (é uma cópia)', async () => {
+  it('editar o modelo leva a mensagem e as ações novas para o disparo em andamento', async () => {
+    db.linhas('modelos_wa')[0].acoes = [{ tipo: 'arquivar' }]
     await criarProgressivoAction(base)
-    db.linhas('modelos_wa')[0].passos = [{ ...texto, texto: 'Mudou' }]
-    expect(db.linhas('campanhas_wa')[0].passos).toEqual([texto, imagem(CONTA)])
+    const novos = { nome: 'Sequência', passos: [{ ...texto, texto: 'Mudou' }], acoes: [{ tipo: 'fixar_conversa' as const }] }
+    expect((await atualizarModeloAction(MODELO, novos)).error).toBeNull()
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ status: 'enviando', passos: novos.passos, acoes: novos.acoes })
+  })
+
+  it('ações trocadas no próprio disparo ficam; a mensagem muda mesmo assim', async () => {
+    await criarProgressivoAction({ ...base, acoes: [{ tipo: 'silenciar', horas: 8 }] })
+    await atualizarModeloAction(MODELO, { nome: 'Sequência', passos: [{ ...texto, texto: 'Mudou' }], acoes: [{ tipo: 'arquivar' }] })
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ passos: [{ ...texto, texto: 'Mudou' }], acoes: [{ tipo: 'silenciar', horas: 8 }] })
+  })
+
+  it('disparo concluído, cancelado ou de outro modelo não muda', async () => {
+    const antes = { modelo_id: MODELO, passos: [texto], acoes: [] }
+    db.linhas('campanhas_wa').push(
+      { id: 'k1', conta_id: CONTA, status: 'concluida', ...antes },
+      { id: 'k2', conta_id: CONTA, status: 'cancelada', ...antes },
+      { id: 'k3', conta_id: CONTA, status: 'enviando', ...antes, modelo_id: MODELO_ANTIGO },
+      { id: 'k4', conta_id: CONTA, status: 'pausada', ...antes },
+    )
+    await atualizarModeloAction(MODELO, { nome: 'Sequência', passos: [{ ...texto, texto: 'Mudou' }] })
+    expect(db.linhas('campanhas_wa').map(c => [c.id, (c.passos as { texto: string }[])[0].texto])).toEqual([
+      ['k1', 'Oi {{nome}}'], ['k2', 'Oi {{nome}}'], ['k3', 'Oi {{nome}}'], ['k4', 'Mudou'],
+    ])
   })
 
   it('modelo antigo, só com texto, vira uma mensagem com 20 s de digitação', async () => {

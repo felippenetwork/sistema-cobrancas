@@ -115,8 +115,8 @@ export async function adicionarDestinatariosAction(
 }
 
 /**
- * Sequência do modelo escolhido, COPIADA para o disparo (editar o modelo depois não muda um
- * disparo em andamento). Modelo de outra conta responde "não encontrado".
+ * Sequência do modelo escolhido, COPIADA para o disparo (editar o modelo depois atualiza a cópia
+ * dos disparos em aberto — wa-templates/_actions). Modelo de outra conta responde "não encontrado".
  */
 async function sequenciaDoModelo(supabase: Supabase, contaId: string, modeloId: string): Promise<{ passos: Passo[]; acoes: Acao[] } | { erro: string }> {
   if (!z.string().uuid().safeParse(modeloId).success) return { erro: 'Escolha um modelo para o disparo.' }

@@ -6,7 +6,8 @@
 //   (lib/disparo/progressivo.ts) e, a cada execução, envia só quem já chegou no seu horário.
 //   Várias campanhas progressivas podem rodar juntas; a normal é uma por vez.
 // - Sequência (campanhas_wa.passos, lib/disparo/passos.ts): cópia da sequência do modelo feita
-//   na criação do disparo (normal ou progressivo). Cada contato recebe várias mensagens
+//   na criação do disparo (normal ou progressivo) e atualizada quando o modelo é editado com o
+//   disparo em aberto; relida antes de cada contato. Cada contato recebe várias mensagens
 //   (texto/mídia), cada uma com o próprio "digitando…"/"gravando…" antes. Disparo antigo, sem
 //   passos, vale a mensagem única (20s de digitação no progressivo, 15–20s no normal).
 // - Depois do envio: as ações escolhidas, na ordem (lib/disparo/acoes.ts: etiquetas, arquivar,
@@ -304,14 +305,16 @@ async function enviarDestinatario(
   dest: Destinatario,
   digitacaoMs: number,
 ): Promise<ResultadoEnvio> {
-  // Pausar/cancelar vale na hora, mesmo no meio de uma execução do cron.
+  // Pausar/cancelar vale na hora, mesmo no meio de uma execução do cron. Mensagem e ações também
+  // são relidas: o modelo editado (wa-templates) vale a partir do próximo contato.
   const { data: atual, error: statusErr } = await supabase
-    .from('campanhas_wa').select('status').eq('id', c.id).eq('conta_id', contaId).maybeSingle()
+    .from('campanhas_wa').select('status, passos, acoes').eq('id', c.id).eq('conta_id', contaId).maybeSingle()
   if (statusErr) {
     console.error(`${log} leitura do status da campanha falhou`, { contaId, campanhaId: c.id, statusErr })
     return 'parar'
   }
   if (atual?.status !== 'enviando') return 'campanha_parada'
+  c = { ...c, passos: atual.passos as Passo[] | null, acoes: atual.acoes }
 
   // Mandou SAIR para o robô (/chatbot): não recebe mais disparo nenhum, com ou sem as opções
   // de registro. O WhatsApp pode mandar o número com ou sem o 9 — confere as duas formas.
