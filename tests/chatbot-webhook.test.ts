@@ -126,6 +126,17 @@ describe('vários números na mesma conta', () => {
     expect(db.linhas('bot_conversas').map(c => c.conexao_id).sort()).toEqual([CX, CX_2].sort())
   })
 
+  it('progressivo com 2 números: resposta a disparo vale no número que enviou para aquela pessoa', async () => {
+    cenario({ fluxo: { conexao_id: null, gatilho_palavras: [] } })
+    db.linhas('conexoes').push({ ...segundo })
+    db.linhas('campanhas_wa').push({ id: 'camp1', conta_id: CONTA, conexao_id: CX, conexao_ids: [CX, CX_2], fluxo_id: 'f1' })
+    db.linhas('campanha_destinatarios').push({ id: 'd1', conta_id: CONTA, campanha_id: 'camp1', conexao_id: CX_2, celular: CLIENTE, status: 'enviado', enviado_em: '2026-10-26T12:00:00Z' })
+    // Escreveu para o principal (não foi ele quem mandou o disparo): não entra pelo disparo.
+    expect((await chamar(payload('oi'))).body.resultado).toBe('ignorada')
+    // Respondeu no número que enviou: entra.
+    expect((await chamar(doSegundo('oi'), `conta=${CONTA}&cx=${CX_2}&s=${SEGREDO_2}`)).body.resultado).toBe('iniciar')
+  })
+
   it('segredo de um número não abre o outro; número de outra conta: 401', async () => {
     db.linhas('conexoes').push({ ...segundo })
     expect((await chamar(doSegundo('menu'), `conta=${CONTA}&cx=${CX_2}&s=${SEGREDO}`)).status).toBe(401)

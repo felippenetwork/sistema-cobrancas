@@ -44,8 +44,11 @@ type Campanha = {
   etiqueta_remover_nome: string | null
   acoes: unknown
   conexao_id: string | null
+  conexao_ids: string[] | null
   modelos_wa: { nome: string; status: string } | null
 }
+
+type ItemAgenda = { hora: string; enviado: boolean; conexaoId: string | null }
 
 const STATUS_CONFIG: Record<string, { label: string; icon: React.ReactNode; cls: string }> = {
   rascunho:  { label: 'Rascunho',  icon: <Clock className="h-3 w-3" />,                      cls: 'bg-muted text-muted-foreground' },
@@ -65,7 +68,8 @@ function resumoProgressivo(c: Campanha): string {
   const janela = `${hhmm(c.janela_inicio)}–${hhmm(c.janela_fim)}`
   if (c.prog_dia === 0) return `Começa com ${ini} por dia · ciclo ${ini}→${max} · ${janela}`
   const hoje = quotaDoDia(c.prog_dia - 1, ini, max)
-  return `Dia ${c.prog_dia} · ${hoje} envio${hoje === 1 ? '' : 's'} no dia · ciclo ${ini}→${max} · ${janela}`
+  const porNumero = (c.conexao_ids?.length ?? 0) > 1 ? ' por número' : ''
+  return `Dia ${c.prog_dia} · ${hoje} envio${hoje === 1 ? '' : 's'}${porNumero} no dia · ciclo ${ini}→${max} · ${janela}`
 }
 
 // ── Opções de registro (modo normal) ───────────────────────────────────────────
@@ -336,39 +340,54 @@ function ModalNovaCampanha({
 
 const horaSP = (iso: string) => new Date(iso).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })
 
-/** Horários de hoje do progressivo: o que já saiu (com marca) e o que está agendado. */
-function AgendaDoDia({ c, itens }: { c: Campanha; itens: { hora: string; enviado: boolean }[] }) {
+function Horarios({ itens, rotulo }: { itens: ItemAgenda[]; rotulo: string }) {
+  return (
+    <ul className="mt-1 flex flex-wrap gap-1.5" aria-label={rotulo}>
+      {itens.map((i, k) => (
+        <li key={k} className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] tabular-nums ${i.enviado ? 'bg-muted text-muted-foreground' : 'border border-primary/40 text-foreground'}`}
+          title={i.enviado ? 'Já enviado' : 'Agendado'}>
+          {i.enviado ? <CheckCircle className="h-3 w-3" /> : <Clock className="h-3 w-3 text-primary" />}
+          {horaSP(i.hora)}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Horários de hoje do progressivo: o que já saiu (com marca) e o que está agendado — por número, se forem vários. */
+function AgendaDoDia({ c, itens, nomeDoNumero }: { c: Campanha; itens: ItemAgenda[]; nomeDoNumero: (id: string | null) => string }) {
   const ini = c.prog_inicio ?? 1
   const max = c.prog_maximo ?? ini
   const planejadoHoje = c.prog_planejado_em === dataSP()
   const amanha = quotaDoDia(planejadoHoje ? c.prog_dia : Math.max(c.prog_dia, 0), ini, max)
   const janela = `${hhmm(c.janela_inicio)} e ${hhmm(c.janela_fim)}`
+  const varios = (c.conexao_ids?.length ?? 0) > 1
 
   if (!itens.length) {
     return (
       <p className="mt-1 text-xs text-muted-foreground">
         {planejadoHoje
-          ? <>Os envios de hoje terminaram. Amanhã: <span className="tabular-nums">{amanha}</span> envio{amanha === 1 ? '' : 's'} entre {janela}.</>
+          ? <>Os envios de hoje terminaram. Amanhã: <span className="tabular-nums">{amanha}</span> envio{amanha === 1 ? '' : 's'}{varios && ' por número'} entre {janela}.</>
           : <>Os horários de hoje são sorteados quando a janela abrir ({hhmm(c.janela_inicio)}).</>}
       </p>
     )
   }
   const faltam = itens.filter(i => !i.enviado).length
+  const grupos = varios
+    ? [...new Set(itens.map(i => i.conexaoId))].map(id => ({ id, itens: itens.filter(i => i.conexaoId === id) }))
+    : [{ id: null, itens }]
   return (
     <div className="mt-1.5">
       <p className="text-xs text-muted-foreground">
         Hoje: <span className="tabular-nums">{itens.length - faltam}</span> enviado{itens.length - faltam === 1 ? '' : 's'}
         {faltam > 0 && <>, <span className="tabular-nums">{faltam}</span> agendado{faltam === 1 ? '' : 's'}</>}
       </p>
-      <ul className="mt-1 flex flex-wrap gap-1.5" aria-label="Horários de hoje">
-        {itens.map((i, k) => (
-          <li key={k} className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] tabular-nums ${i.enviado ? 'bg-muted text-muted-foreground' : 'border border-primary/40 text-foreground'}`}
-            title={i.enviado ? 'Já enviado' : 'Agendado'}>
-            {i.enviado ? <CheckCircle className="h-3 w-3" /> : <Clock className="h-3 w-3 text-primary" />}
-            {horaSP(i.hora)}
-          </li>
-        ))}
-      </ul>
+      {grupos.map(g => (
+        <div key={g.id ?? 'todos'} className={varios ? 'mt-1' : ''}>
+          {varios && <p className="text-[11px] font-medium text-foreground">{nomeDoNumero(g.id)}</p>}
+          <Horarios itens={g.itens} rotulo={varios ? `Horários de hoje em ${nomeDoNumero(g.id)}` : 'Horários de hoje'} />
+        </div>
+      ))}
     </div>
   )
 }
@@ -401,7 +420,7 @@ export function DisparosClient({
   fluxos,
   numeros,
 }: {
-  agenda: Record<string, { hora: string; enviado: boolean }[]>
+  agenda: Record<string, ItemAgenda[]>
   campanhas: Campanha[]
   modelos: Modelo[]
   clientes: Cliente[]
@@ -500,12 +519,16 @@ export function DisparosClient({
                         )}
                       </div>
                       {numeros.length > 1 && (
-                        <p className="mt-0.5 text-xs text-muted-foreground">WhatsApp: {nomeDoNumero(c.conexao_id)}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {(c.conexao_ids?.length ?? 0) > 1
+                            ? `WhatsApps: ${c.conexao_ids!.map(nomeDoNumero).join(' + ')}`
+                            : `WhatsApp: ${nomeDoNumero(c.conexao_id)}`}
+                        </p>
                       )}
                       {c.tipo === 'progressivo' && (
                         <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{resumoProgressivo(c)}</p>
                       )}
-                      {c.tipo === 'progressivo' && emAndamento && <AgendaDoDia c={c} itens={agenda[c.id] ?? []} />}
+                      {c.tipo === 'progressivo' && emAndamento && <AgendaDoDia c={c} itens={agenda[c.id] ?? []} nomeDoNumero={nomeDoNumero} />}
                       {(c.modelos_wa || (c.passos && c.passos.length > 1)) && (
                         <p className="mt-0.5 text-xs text-muted-foreground">
                           {c.modelos_wa && `Modelo: ${c.modelos_wa.nome}`}

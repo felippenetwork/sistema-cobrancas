@@ -33,6 +33,7 @@ function cenario(opts: {
   contatos?: number
   destinatarios?: Record<string, unknown>[]
   disparados?: Record<string, unknown>[]
+  conexoes?: Record<string, unknown>[]
 } = {}) {
   const contatos = opts.destinatarios ?? Array.from({ length: opts.contatos ?? 30 }, (_, i) => ({
     id: `d${i}`, campanha_id: CAMP, conta_id: CONTA, celular: `55219999900${String(i).padStart(2, '0')}`,
@@ -49,6 +50,7 @@ function cenario(opts: {
     }],
     campanha_destinatarios: contatos,
     contatos_disparados: opts.disparados ?? [],
+    conexoes: opts.conexoes ?? [{ id: NUMERO, conta_id: CONTA, status: 'conectado' }],
   })
 }
 
@@ -85,6 +87,60 @@ describe('planejamento do dia', () => {
     await rodar(db)
     expect(agendados(db)).toHaveLength(0)
     expect(campanha(db)).toMatchObject({ prog_dia: 0, prog_planejado_em: null })
+  })
+
+  // Pedido do Felippe (2026-11-17): "selecionei 2 números começando por 5 → 5 num e 5 no outro".
+  describe('vários números no mesmo progressivo', () => {
+    const N2 = 'numero-2'
+    const doisNumeros = (status2 = 'conectado') => cenario({
+      campanha: { conexao_ids: [NUMERO, N2], prog_inicio: 5, prog_maximo: 20 },
+      conexoes: [{ id: NUMERO, conta_id: CONTA, status: 'conectado' }, { id: N2, conta_id: CONTA, status: status2 }],
+    })
+
+    it('dia 1 com início 5: 10 contatos planejados, 5 para cada número, em rodízio na ordem da lista', async () => {
+      const db = doisNumeros()
+      await rodar(db)
+      const plan = agendados(db).sort((a, b) => a.ordem - b.ordem)
+      expect(plan).toHaveLength(10)
+      expect(plan.map(d => d.ordem)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+      expect(plan.filter(d => d.conexao_id === NUMERO)).toHaveLength(5)
+      expect(plan.filter(d => d.conexao_id === N2)).toHaveLength(5)
+      expect(plan.slice(0, 4).map(d => d.conexao_id)).toEqual([NUMERO, N2, NUMERO, N2])
+      for (const d of plan) {
+        expect(new Date(d.agendado_para).getTime()).toBeGreaterThanOrEqual(new Date('2026-10-23T12:00:00Z').getTime())
+        expect(new Date(d.agendado_para).getTime()).toBeLessThanOrEqual(new Date('2026-10-23T21:00:00Z').getTime())
+      }
+      expect(campanha(db)).toMatchObject({ prog_dia: 1 })
+    })
+
+    it('número desconectado na hora de planejar não recebe cota: só 5 saem, pelo conectado', async () => {
+      const db = doisNumeros('desconectado')
+      await rodar(db)
+      expect(agendados(db)).toHaveLength(5)
+      expect(agendados(db).every(d => d.conexao_id === NUMERO)).toBe(true)
+    })
+
+    it('cada número envia só os contatos dele, pelo próprio token', async () => {
+      const db = doisNumeros()
+      db.linhas('campanha_destinatarios').splice(2)
+      Object.assign(db.linhas('campanha_destinatarios')[0], { conexao_id: NUMERO, agendado_para: '2026-10-23T12:30:00.000Z' })
+      Object.assign(db.linhas('campanha_destinatarios')[1], { conexao_id: N2, agendado_para: '2026-10-23T12:31:00.000Z' })
+      Object.assign(campanha(db), { prog_dia: 1, prog_planejado_em: '2026-10-23' })
+      vi.setSystemTime(new Date('2026-10-23T13:00:00Z'))
+      await rodar(db) // a fila do NUMERO, token 'tok'
+      const [d0, d1] = db.linhas('campanha_destinatarios')
+      expect(d0).toMatchObject({ status: 'enviado', conexao_id: NUMERO })
+      expect(d1.status).toBe('pendente')
+      expect(mocks.sendText.mock.calls.every(c => c[0] === 'tok')).toBe(true)
+    })
+
+    it('dia seguinte: o que não saiu volta para o sorteio sem número preso (o de ontem pode estar fora)', async () => {
+      const db = doisNumeros('desconectado')
+      Object.assign(db.linhas('campanha_destinatarios')[0], { conexao_id: N2, agendado_para: '2026-10-22T15:00:00.000Z' })
+      Object.assign(campanha(db), { prog_dia: 1, prog_planejado_em: '2026-10-22' })
+      await rodar(db)
+      expect(db.linhas('campanha_destinatarios')[0]).toMatchObject({ conexao_id: NUMERO })
+    })
   })
 
   it('no dia 1 sorteia 1 horário dentro da janela de hoje', async () => {
@@ -169,7 +225,7 @@ describe('planejamento do dia', () => {
     const db = cenario({
       campanha: { prog_dia: 1, prog_planejado_em: '2026-10-22' },
       destinatarios: [
-        { id: 'ontem', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, status: 'pendente', agendado_para: '2026-10-22T15:00:00.000Z', variaveis: null },
+        { id: 'ontem', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-22T15:00:00.000Z', variaveis: null },
         { id: 'novo',  campanha_id: CAMP, conta_id: CONTA, celular: '5521999990002', nome: null, ordem: 1, status: 'pendente', agendado_para: null, variaveis: null },
       ],
     })
@@ -202,7 +258,7 @@ describe('envio no horário sorteado', () => {
   it('fora da janela não envia nem atrasado', async () => {
     const db = cenario({
       campanha: { prog_dia: 1, prog_planejado_em: '2026-10-23' },
-      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, status: 'pendente', agendado_para: '2026-10-23T20:00:00.000Z', variaveis: null }],
+      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T20:00:00.000Z', variaveis: null }],
     })
     vi.setSystemTime(new Date('2026-10-23T21:10:00Z')) // 18:10 em SP, janela fechou às 18:00
     await rodar(db)
@@ -226,7 +282,7 @@ describe('envio no horário sorteado', () => {
   it('campanha pausada não envia', async () => {
     const db = cenario({
       campanha: { status: 'pausada', prog_dia: 1, prog_planejado_em: '2026-10-23' },
-      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null }],
+      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null }],
     })
     vi.setSystemTime(new Date('2026-10-23T13:00:00Z'))
     await rodar(db)
@@ -237,7 +293,7 @@ describe('envio no horário sorteado', () => {
     mocks.sendText.mockRejectedValue(new mocks.UazapiRateLimitError('429'))
     const db = cenario({
       campanha: { prog_dia: 1, prog_planejado_em: '2026-10-23' },
-      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null }],
+      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null }],
     })
     vi.setSystemTime(new Date('2026-10-23T13:00:00Z'))
     await rodar(db)
@@ -247,7 +303,7 @@ describe('envio no horário sorteado', () => {
   it('acabou a lista: o disparo fica concluído', async () => {
     const db = cenario({
       campanha: { prog_dia: 1, prog_planejado_em: '2026-10-23' },
-      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null }],
+      destinatarios: [{ id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0, conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null }],
     })
     vi.setSystemTime(new Date('2026-10-23T13:00:00Z'))
     await rodar(db)
@@ -258,7 +314,7 @@ describe('envio no horário sorteado', () => {
 describe('registro de quem já recebeu', () => {
   const umAgendado = (celular = '5521999990001') => [{
     id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular, nome: 'Maria', ordem: 0,
-    status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
+    conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
   }]
 
   it('com "registrar" ligado, quem recebeu entra em contatos_disparados', async () => {
@@ -322,7 +378,7 @@ describe('registro de quem já recebeu', () => {
 describe('sequência de mensagens (caixinhas)', () => {
   const agendado = () => [{
     id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: 'Maria', ordem: 0,
-    status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
+    conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
   }]
   const PASSOS = [
     { tipo: 'texto', texto: 'Oi {{nome}}!', variacoes: [], digitacao_seg: 20 },
@@ -406,7 +462,7 @@ describe('sequência de mensagens (caixinhas)', () => {
 describe('etiquetas do WhatsApp Business', () => {
   const agendado = () => [{
     id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: null, ordem: 0,
-    status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
+    conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
   }]
   beforeEach(() => vi.setSystemTime(new Date('2026-10-23T13:00:00Z')))
 
@@ -438,7 +494,7 @@ describe('etiquetas do WhatsApp Business', () => {
 describe('ações depois do envio (lista ordenada)', () => {
   const agendado = () => [{
     id: 'd0', campanha_id: CAMP, conta_id: CONTA, celular: '5521999990001', nome: 'Maria', ordem: 0,
-    status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
+    conexao_id: NUMERO, status: 'pendente', agendado_para: '2026-10-23T12:30:00.000Z', variaveis: null,
   }]
   const comAcoes = (acoes: unknown[], extra: Record<string, unknown> = {}) =>
     cenario({ campanha: { acoes, prog_dia: 1, prog_planejado_em: '2026-10-23', ...extra }, destinatarios: agendado() })

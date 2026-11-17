@@ -162,6 +162,26 @@ async function numeroEscolhido(supabase: Supabase, contaId: string, conexaoId: s
   return n ? { id: n.id } : { erro: 'Número de WhatsApp não encontrado.' }
 }
 
+/**
+ * Números do progressivo: pelo menos um, todos desta conta (de outra conta = "não encontrado") e
+ * pelo menos um conectado agora — o desconectado só não recebe cota enquanto estiver fora.
+ */
+async function numerosEscolhidos(supabase: Supabase, contaId: string, conexaoIds: string[]): Promise<{ ids: string[] } | { erro: string }> {
+  const ids = [...new Set(conexaoIds)]
+  if (!ids.length) return { erro: 'Escolha por qual WhatsApp o disparo vai sair.' }
+  if (!ids.every(id => z.string().uuid().safeParse(id).success)) return { erro: 'Número de WhatsApp não encontrado.' }
+  const { data, error } = await supabase.from('conexoes').select('id, status').eq('conta_id', contaId).in('id', ids)
+  if (error) {
+    console.error('[disparos] leitura dos números escolhidos falhou', { contaId, error })
+    return { erro: 'Não foi possível ler os números de WhatsApp. Tente de novo.' }
+  }
+  if ((data ?? []).length !== ids.length) return { erro: 'Número de WhatsApp não encontrado.' }
+  if (!(data ?? []).some(c => c.status === 'conectado')) {
+    return { erro: ids.length > 1 ? 'Nenhum dos WhatsApps escolhidos está conectado. Conecte em Conexão WA.' : 'O WhatsApp escolhido não está conectado. Conecte em Conexão WA.' }
+  }
+  return { ids }
+}
+
 /** O número do disparo está conectado agora? Devolve a mensagem para a tela quando não está. */
 async function numeroConectado(supabase: Supabase, contaId: string, conexaoId: string | null): Promise<string | null> {
   if (!conexaoId) return 'Este disparo está sem número de WhatsApp (o número foi removido). Crie o disparo de novo.'
@@ -283,8 +303,8 @@ const hora = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Horário inválido.'
 const schemaProgressivo = z.object({
   nome:        z.string().trim().min(1, 'Informe o nome do disparo.').max(80),
   modeloId:    z.string(),
-  /** Por qual WhatsApp da conta o disparo sai. */
-  conexaoId:   z.string(),
+  /** Por quais WhatsApps da conta o disparo sai; a cota do dia vale para cada um. */
+  conexaoIds:  z.array(z.string()).max(20, 'Escolha no máximo 20 números.'),
   fluxoId:     z.string().nullable().default(null),
   /** Ações depois do envio; sem a lista, valem as do modelo. */
   acoes:       schemaAcoes.optional(),
@@ -312,20 +332,19 @@ export async function criarProgressivoAction(input: NovoProgressivo): Promise<{ 
     if (contatos.length > 10_000) return { error: 'A lista pode ter no máximo 10.000 números.' }
 
     const { supabase, contaId } = await getConta()
-    const numero = await numeroEscolhido(supabase, contaId, d.conexaoId)
-    if ('erro' in numero) return { error: numero.erro }
+    const numeros = await numerosEscolhidos(supabase, contaId, d.conexaoIds)
+    if ('erro' in numeros) return { error: numeros.erro }
     const seq = await sequenciaDoModelo(supabase, contaId, d.modeloId)
     if ('erro' in seq) return { error: seq.erro }
     const fluxo = await fluxoDaConta(supabase, contaId, d.fluxoId)
     if (typeof fluxo === 'object' && fluxo !== null) return { error: fluxo.erro }
-    const semConexao = await numeroConectado(supabase, contaId, numero.id)
-    if (semConexao) return { error: semConexao }
 
     const { data: campanha, error: insErr } = await supabase
       .from('campanhas_wa')
       .insert({
         conta_id: contaId,
-        conexao_id: numero.id,
+        conexao_id: numeros.ids[0],
+        conexao_ids: numeros.ids,
         nome: d.nome,
         tipo: 'progressivo',
         status: 'rascunho',

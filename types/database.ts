@@ -1,4 +1,4 @@
-// Espelho do schema em supabase/migrations/*, mantido À MÃO (última sincronização: migration 0046).
+// Espelho do schema em supabase/migrations/*, mantido À MÃO (última sincronização: migration 0047).
 // Toda migration que cria/altera tabela ou coluna atualiza este arquivo na MESMA tarefa — tabela ou
 // coluna faltando aqui vira `as any` no código (foi assim que cobrancas_pix e mensagens_rapidas
 // ficaram sem tipo). Para regenerar do banco real (precisa de SUPABASE_ACCESS_TOKEN):
@@ -706,6 +706,7 @@ export type Database = {
           etiqueta_remover_nome: string | null
           fluxo_id: string | null
           conexao_id: string | null
+          conexao_ids: string[]
           acoes: Json
         }
         Insert: {
@@ -740,6 +741,7 @@ export type Database = {
           etiqueta_remover_nome?: string | null
           fluxo_id?: string | null
           conexao_id?: string | null
+          conexao_ids?: string[]
           acoes?: Json
         }
         Update: {
@@ -774,6 +776,7 @@ export type Database = {
           etiqueta_remover_nome?: string | null
           fluxo_id?: string | null
           conexao_id?: string | null
+          conexao_ids?: string[]
           acoes?: Json
         }
         Relationships: [
@@ -787,6 +790,7 @@ export type Database = {
           campanha_id: string
           conta_id: string
           cliente_id: string | null
+          conexao_id: string | null
           celular: string
           variaveis: Json | null
           status: DestinatarioStatus
@@ -803,6 +807,7 @@ export type Database = {
           campanha_id: string
           conta_id: string
           cliente_id?: string | null
+          conexao_id?: string | null
           celular: string
           variaveis?: Json | null
           status?: DestinatarioStatus
@@ -819,6 +824,7 @@ export type Database = {
           campanha_id?: string
           conta_id?: string
           cliente_id?: string | null
+          conexao_id?: string | null
           celular?: string
           variaveis?: Json | null
           status?: DestinatarioStatus

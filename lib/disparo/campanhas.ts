@@ -5,6 +5,9 @@
 // - Progressivo: uma vez por dia sorteia os horários da cota do dia dentro da janela da campanha
 //   (lib/disparo/progressivo.ts) e, a cada execução, envia só quem já chegou no seu horário.
 //   Várias campanhas progressivas podem rodar juntas; a normal é uma por vez.
+//   Vários números (campanhas_wa.conexao_ids, migration 0047): a cota do dia vale PARA CADA número
+//   conectado na hora do planejamento; cada contato ganha horário e número
+//   (campanha_destinatarios.conexao_id), e a fila de cada número só envia os contatos dela.
 // - Sequência (campanhas_wa.passos, lib/disparo/passos.ts): cópia da sequência do modelo feita
 //   na criação do disparo (normal ou progressivo) e atualizada quando o modelo é editado com o
 //   disparo em aberto; relida antes de cada contato. Cada contato recebe várias mensagens
@@ -55,7 +58,15 @@ type Campanha = {
   etiqueta_adicionar: string | null
   etiqueta_remover: string | null
   acoes: unknown
+  conexao_id: string | null
+  conexao_ids: string[] | null
   modelos_wa: { corpo: string } | null
+}
+
+/** Números do disparo: a lista do progressivo, ou o número único (normal / disparo antigo). */
+export function numerosDaCampanha(c: { conexao_id: string | null; conexao_ids?: string[] | null }): string[] {
+  if (c.conexao_ids?.length) return c.conexao_ids
+  return c.conexao_id ? [c.conexao_id] : []
 }
 
 type Destinatario = { id: string; celular: string; nome: string | null; ordem: number | null; variaveis: unknown }
@@ -104,9 +115,8 @@ export async function processarCampanhas(
 ): Promise<number> {
   const { data, error } = await supabase
     .from('campanhas_wa')
-    .select('id, tipo, mensagem, variacoes, janela_inicio, janela_fim, prog_inicio, prog_maximo, prog_dia, prog_planejado_em, registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar, etiqueta_remover, acoes, modelos_wa(corpo)')
+    .select('id, tipo, mensagem, variacoes, janela_inicio, janela_fim, prog_inicio, prog_maximo, prog_dia, prog_planejado_em, registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar, etiqueta_remover, acoes, conexao_id, conexao_ids, modelos_wa(corpo)')
     .eq('conta_id', contaId)
-    .eq('conexao_id', conexaoId)
     .eq('status', 'enviando')
     .order('iniciado_em', { ascending: true })
 
@@ -114,18 +124,19 @@ export async function processarCampanhas(
     console.error(`${log} leitura das campanhas falhou`, { contaId, conexaoId, error })
     return 0
   }
-  const campanhas = (data ?? []) as unknown as Campanha[]
+  // Só as que saem por ESTE número (o progressivo pode ter vários).
+  const campanhas = ((data ?? []) as unknown as Campanha[]).filter(c => numerosDaCampanha(c).includes(conexaoId))
   let enviados = 0
 
   // Progressivas primeiro: têm hora marcada; a normal usa o tempo que sobrar.
   for (const c of campanhas.filter(c => c.tipo === 'progressivo')) {
-    const r = await processarProgressiva(supabase, contaId, token, c, inicioExecucao, budgetMs)
+    const r = await processarProgressiva(supabase, contaId, conexaoId, token, c, inicioExecucao, budgetMs)
     enviados += r.enviados
     if (r.pararConta) return enviados
   }
 
   const normal = campanhas.find(c => c.tipo !== 'progressivo')
-  if (normal) enviados += await processarNormal(supabase, contaId, token, normal, cfg, inicioExecucao, budgetMs)
+  if (normal) enviados += await processarNormal(supabase, contaId, conexaoId, token, normal, cfg, inicioExecucao, budgetMs)
   return enviados
 }
 
@@ -134,6 +145,7 @@ export async function processarCampanhas(
 async function processarProgressiva(
   supabase: Supabase,
   contaId: string,
+  conexaoId: string,
   token: string,
   c: Campanha,
   inicioExecucao: number,
@@ -154,6 +166,7 @@ async function processarProgressiva(
       .select('id, celular, nome, ordem, variaveis')
       .eq('campanha_id', c.id)
       .eq('conta_id', contaId)
+      .eq('conexao_id', conexaoId) // só os contatos que o planejamento deu a este número
       .eq('status', 'pendente')
       .lte('agendado_para', new Date().toISOString())
       .order('agendado_para', { ascending: true })
@@ -169,7 +182,7 @@ async function processarProgressiva(
     }
 
     if (!cabeNoOrcamento(c, DIGITACAO_PROGRESSIVO_MS, inicioExecucao, budgetMs)) break
-    const r = await enviarDestinatario(supabase, contaId, token, c, dest, DIGITACAO_PROGRESSIVO_MS)
+    const r = await enviarDestinatario(supabase, contaId, conexaoId, token, c, dest, DIGITACAO_PROGRESSIVO_MS)
     if (r === 'enviado') enviados++
     if (r === 'parar') return { enviados, pararConta: true }
     if (r === 'campanha_parada') break
@@ -177,10 +190,29 @@ async function processarProgressiva(
   return { enviados, pararConta: false }
 }
 
+/** Números do disparo conectados agora, na ordem escolhida. Erro de leitura = nenhum (não planeja). */
+async function numerosConectados(supabase: Supabase, contaId: string, c: Campanha): Promise<string[]> {
+  const ids = numerosDaCampanha(c)
+  if (!ids.length) return []
+  const { data, error } = await supabase
+    .from('conexoes').select('id').eq('conta_id', contaId).in('id', ids).eq('status', 'conectado')
+  if (error) {
+    console.error(`${log} leitura dos números do disparo falhou`, { contaId, campanhaId: c.id, error })
+    return []
+  }
+  const conectados = new Set((data ?? []).map(d => d.id))
+  return ids.filter(id => conectados.has(id))
+}
+
 /**
  * Uma vez por dia (data de São Paulo): sorteia os horários da cota do dia para os próximos
  * contatos da lista. Não consome o dia se a janela de hoje já acabou (começa amanhã). O dia é
  * "reservado" com trava otimista em prog_dia — duas execuções do cron nunca planejam em dobro.
+ *
+ * Vários números: a cota vale para CADA número conectado agora (pedido do Felippe: "começa com 5"
+ * = 5 por um e 5 pelo outro). Cada número tem os próprios horários sorteados na janela; os
+ * contatos são repartidos em rodízio, na ordem da lista. Número desconectado na hora do
+ * planejamento não recebe cota naquele dia.
  */
 async function planejarDia(supabase: Supabase, contaId: string, c: Campanha): Promise<void> {
   const agora = new Date()
@@ -191,6 +223,9 @@ async function planejarDia(supabase: Supabase, contaId: string, c: Campanha): Pr
   const inicioHoje = instanteSP(hoje, c.janela_inicio as string)
   const de = new Date(Math.max(inicioHoje.getTime(), agora.getTime() + 60_000))
   if (fimHoje.getTime() - de.getTime() < 5 * 60_000) return
+
+  const numeros = await numerosConectados(supabase, contaId, c)
+  if (!numeros.length) return
 
   const diaDoCiclo = c.prog_dia
 
@@ -209,18 +244,24 @@ async function planejarDia(supabase: Supabase, contaId: string, c: Campanha): Pr
   }
   if (!reservado) return // outra execução já planejou hoje
 
-  // Horários de dias anteriores que não saíram (WhatsApp caiu, janela acabou) voltam para o sorteio.
+  // Horários de dias anteriores que não saíram (WhatsApp caiu, janela acabou) voltam para o
+  // sorteio — e para qualquer número (o de ontem pode estar desconectado hoje).
   const { error: liberarErr } = await supabase
     .from('campanha_destinatarios')
-    .update({ agendado_para: null })
+    .update({ agendado_para: null, conexao_id: null })
     .eq('campanha_id', c.id)
     .eq('conta_id', contaId)
     .eq('status', 'pendente')
     .lt('agendado_para', instanteSP(hoje, '00:00').toISOString())
   if (liberarErr) console.error(`${log} liberar horários antigos falhou`, { contaId, campanhaId: c.id, liberarErr })
 
-  const quota    = quotaDoDia(diaDoCiclo, c.prog_inicio as number, c.prog_maximo as number)
-  const horarios = sortearHorarios(quota, de, fimHoje)
+  const quota = quotaDoDia(diaDoCiclo, c.prog_inicio as number, c.prog_maximo as number)
+  // Rodízio: 1º contato → 1º número, 2º → 2º número…, cada um no próximo horário daquele número.
+  const porNumero = numeros.map(id => ({ id, horarios: sortearHorarios(quota, de, fimHoje) }))
+  const vagas: { conexaoId: string; hora: Date }[] = []
+  for (let j = 0; j < quota; j++) {
+    for (const n of porNumero) if (j < n.horarios.length) vagas.push({ conexaoId: n.id, hora: n.horarios[j] })
+  }
 
   const { data: candidatos, error: candErr } = await supabase
     .from('campanha_destinatarios')
@@ -230,7 +271,7 @@ async function planejarDia(supabase: Supabase, contaId: string, c: Campanha): Pr
     .eq('status', 'pendente')
     .is('agendado_para', null)
     .order('ordem', { ascending: true })
-    .limit(horarios.length)
+    .limit(vagas.length)
   if (candErr) {
     console.error(`${log} leitura dos próximos contatos falhou`, { contaId, campanhaId: c.id, candErr })
     return
@@ -239,7 +280,7 @@ async function planejarDia(supabase: Supabase, contaId: string, c: Campanha): Pr
   for (const [i, cand] of (candidatos ?? []).entries()) {
     const { error } = await supabase
       .from('campanha_destinatarios')
-      .update({ agendado_para: horarios[i].toISOString() })
+      .update({ agendado_para: vagas[i].hora.toISOString(), conexao_id: vagas[i].conexaoId })
       .eq('id', cand.id)
       .eq('conta_id', contaId)
       .eq('status', 'pendente')
@@ -252,6 +293,7 @@ async function planejarDia(supabase: Supabase, contaId: string, c: Campanha): Pr
 async function processarNormal(
   supabase: Supabase,
   contaId: string,
+  conexaoId: string,
   token: string,
   c: Campanha,
   cfg: JanelaConta,
@@ -286,7 +328,7 @@ async function processarNormal(
       break
     }
 
-    const r = await enviarDestinatario(supabase, contaId, token, c, dest, 15_000 + Math.floor(Math.random() * 5_000))
+    const r = await enviarDestinatario(supabase, contaId, conexaoId, token, c, dest, 15_000 + Math.floor(Math.random() * 5_000))
     if (r === 'enviado') enviados++
     if (r === 'parar' || r === 'campanha_parada') break
     if (r === 'enviado' || r === 'falhou') await sleep(aleatorioMs(intMin, intMax))
@@ -306,6 +348,7 @@ function textoDaCampanha(c: Campanha, dest: Destinatario): string {
 async function enviarDestinatario(
   supabase: Supabase,
   contaId: string,
+  conexaoId: string,
   token: string,
   c: Campanha,
   dest: Destinatario,
@@ -356,10 +399,11 @@ async function enviarDestinatario(
     }
   }
 
-  // Claim atômico: só uma execução leva este contato.
+  // Claim atômico: só uma execução leva este contato. Grava o número que enviou (o robô usa para
+  // saber por qual número chega a resposta ao disparo).
   const { data: claimed, error: claimErr } = await supabase
     .from('campanha_destinatarios')
-    .update({ status: 'enviado', enviado_em: new Date().toISOString() })
+    .update({ status: 'enviado', enviado_em: new Date().toISOString(), conexao_id: conexaoId })
     .eq('id', dest.id)
     .eq('conta_id', contaId)
     .eq('status', 'pendente')

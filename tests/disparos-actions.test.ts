@@ -22,7 +22,7 @@ import { criarCampanhaAction, criarProgressivoAction, relatorioCampanhaAction } 
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
-  nome: 'Teste', modeloId: MODELO, conexaoId: NUMERO, lista: 'Maria; 21999990001\n21999990002', janelaInicio: '09:00', janelaFim: '18:00',
+  nome: 'Teste', modeloId: MODELO, conexaoIds: [NUMERO], lista: 'Maria; 21999990001\n21999990002', janelaInicio: '09:00', janelaFim: '18:00',
   inicio: 1, maximo: 20, registrarEnviados: true, excluirJaEnviados: false,
 }
 const texto = { tipo: 'texto' as const, texto: 'Oi {{nome}}', variacoes: [], digitacao_seg: 20 }
@@ -112,13 +112,21 @@ describe('disparo progressivo a partir do modelo', () => {
   })
 
   it('vários WhatsApps: grava o número escolhido; número de outra conta ou desconectado é recusado', async () => {
-    expect((await criarProgressivoAction({ ...base, conexaoId: NUMERO_2 })).error).toBeNull()
+    expect((await criarProgressivoAction({ ...base, conexaoIds: [NUMERO_2] })).error).toBeNull()
     expect(db.linhas('campanhas_wa')[0].conexao_id).toBe(NUMERO_2)
-    expect((await criarProgressivoAction({ ...base, conexaoId: NUMERO_OUTRA })).error).toBe('Número de WhatsApp não encontrado.')
-    expect((await criarProgressivoAction({ ...base, conexaoId: '' })).error).toMatch(/Escolha por qual WhatsApp/)
+    expect((await criarProgressivoAction({ ...base, conexaoIds: [NUMERO, NUMERO_OUTRA] })).error).toBe('Número de WhatsApp não encontrado.')
+    expect((await criarProgressivoAction({ ...base, conexaoIds: [] })).error).toMatch(/Escolha por qual WhatsApp/)
     db.linhas('conexoes')[1].status = 'desconectado'
-    expect((await criarProgressivoAction({ ...base, conexaoId: NUMERO_2 })).error).toMatch(/Comercial" não está conectado/)
+    expect((await criarProgressivoAction({ ...base, conexaoIds: [NUMERO_2] })).error).toMatch(/não está conectado/)
     expect(db.linhas('campanhas_wa')).toHaveLength(1)
+  })
+
+  it('progressivo com 2 números: grava os dois (o 1º também em conexao_id); basta um conectado', async () => {
+    db.linhas('conexoes')[1].status = 'desconectado'
+    expect((await criarProgressivoAction({ ...base, conexaoIds: [NUMERO, NUMERO_2, NUMERO] })).error).toBeNull()
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ conexao_id: NUMERO, conexao_ids: [NUMERO, NUMERO_2] })
+    db.linhas('conexoes')[0].status = 'desconectado'
+    expect((await criarProgressivoAction({ ...base, conexaoIds: [NUMERO, NUMERO_2] })).error).toMatch(/Nenhum dos WhatsApps/)
   })
 
   it('com o WhatsApp desconectado não cria o disparo', async () => {

@@ -77,7 +77,7 @@ async function fluxoDoDisparo(supabase: Supabase, contaId: string, conexaoId: st
   const desde = desdeConversa && desdeConversa > limite ? desdeConversa : limite
   const { data: dests, error } = await supabase
     .from('campanha_destinatarios')
-    .select('campanha_id, enviado_em')
+    .select('campanha_id, enviado_em, conexao_id')
     .eq('conta_id', contaId)
     .in('celular', celularVariantes(celular))
     .eq('status', 'enviado')
@@ -88,16 +88,23 @@ async function fluxoDoDisparo(supabase: Supabase, contaId: string, conexaoId: st
     if (error) console.error(`${log} leitura dos disparos do contato falhou`, { contaId, error })
     return null
   }
-  // Só disparo que saiu por ESTE número: resposta num número não puxa o fluxo do disparo de outro.
   const { data: camps, error: campErr } = await supabase
-    .from('campanhas_wa').select('id, fluxo_id').eq('conta_id', contaId).eq('conexao_id', conexaoId)
+    .from('campanhas_wa').select('id, fluxo_id, conexao_id').eq('conta_id', contaId)
     .in('id', [...new Set(dests.map(d => d.campanha_id))]).in('fluxo_id', fluxoIds)
   if (campErr) {
     console.error(`${log} leitura do fluxo do disparo falhou`, { contaId, campErr })
     return null
   }
-  const porCampanha = new Map((camps ?? []).map(c => [c.id, c.fluxo_id as string]))
-  return dests.map(d => porCampanha.get(d.campanha_id)).find(Boolean) ?? null
+  // Só contato que recebeu o disparo por ESTE número: no progressivo com vários números cada
+  // contato sai por um deles (campanha_destinatarios.conexao_id); envio antigo, sem o número
+  // gravado, vale o número do disparo.
+  const porCampanha = new Map((camps ?? []).map(c => [c.id, c]))
+  return dests
+    .map(d => {
+      const camp = porCampanha.get(d.campanha_id)
+      return camp && (d.conexao_id ?? camp.conexao_id) === conexaoId ? camp.fluxo_id : null
+    })
+    .find(Boolean) ?? null
 }
 
 /** O número está em Clientes (com ou sem o 9)? null = não deu para conferir (a boas-vindas que exclui clientes não começa). */

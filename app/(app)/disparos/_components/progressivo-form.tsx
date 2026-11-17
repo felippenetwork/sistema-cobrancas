@@ -8,7 +8,7 @@ import { contatosDeVcf, linhasDeTabela, tabelaDeCsv, type ResultadoArquivo } fro
 import { ImportarGrupo } from './importar-grupo'
 import { ModeloEscolha, type ModeloDisparo } from './modelo-escolha'
 import { FluxoEscolha, type FluxoDisparo } from './fluxo-escolha'
-import { NumeroEscolha, numeroPadrao } from '../../_components/numero-escolha'
+import { NumerosEscolha, numeroPadrao } from '../../_components/numero-escolha'
 import type { NumeroWhatsApp } from '@/lib/whatsapp/conexoes'
 
 const INPUT = 'w-full rounded-xl border border-border bg-input px-3 py-2.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20'
@@ -16,12 +16,12 @@ const LABEL = 'mb-1.5 block text-xs font-medium uppercase tracking-wide text-mut
 const ACEITA_ARQUIVO = '.xlsx,.csv,.txt,.vcf'
 const TAMANHO_MAX_ARQUIVO = 5 * 1024 * 1024
 
-/** Quantos dias até a lista acabar, seguindo o ciclo inicio → maximo → inicio. */
-function diasParaTerminar(total: number, inicio: number, maximo: number): number {
-  if (total <= 0 || inicio < 1 || maximo < inicio) return 0
+/** Quantos dias até a lista acabar, seguindo o ciclo inicio → maximo → inicio, com a cota em cada número. */
+function diasParaTerminar(total: number, inicio: number, maximo: number, numeros: number): number {
+  if (total <= 0 || inicio < 1 || maximo < inicio || numeros < 1) return 0
   let enviados = 0
   let dia = 0
-  while (enviados < total && dia < 3650) enviados += quotaDoDia(dia++, inicio, maximo)
+  while (enviados < total && dia < 3650) enviados += quotaDoDia(dia++, inicio, maximo) * numeros
   return dia
 }
 
@@ -47,7 +47,11 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
   onVoltar: () => void
 }) {
   const [nome, setNome]               = useState('')
-  const [conexaoId, setConexaoId]     = useState(() => numeroPadrao(numeros))
+  const [conexaoIds, setConexaoIds]   = useState<string[]>(() => { const p = numeroPadrao(numeros); return p ? [p] : [] })
+  // Extração de grupo: os grupos de um número só (o primeiro marcado, ou o escolhido aqui).
+  const [numeroGrupo, setNumeroGrupo] = useState('')
+  const conexaoGrupo = conexaoIds.includes(numeroGrupo) ? numeroGrupo : conexaoIds[0] ?? ''
+  const qtdNumeros = conexaoIds.length
   const [modeloId, setModeloId]       = useState(modelos.length === 1 ? modelos[0].id : '')
   const [fluxoId, setFluxoId]         = useState('')
   const [lista, setLista]             = useState('')
@@ -66,7 +70,7 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
   const [salvando, setSalvando]       = useState(false)
 
   const { contatos, invalidas } = useMemo(() => interpretarLista(lista), [lista])
-  const dias = diasParaTerminar(contatos.length, inicio, maximo)
+  const dias = diasParaTerminar(contatos.length, inicio, maximo, qtdNumeros)
   const exemplo = useMemo(() => {
     if (inicio < 1 || maximo < inicio) return ''
     const passosCiclo = Array.from({ length: Math.min(maximo - inicio + 2, 6) }, (_, d) => quotaDoDia(d, inicio, maximo))
@@ -74,6 +78,7 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
       ? `${passosCiclo.slice(0, 3).join(', ')} … ${maximo}, e volta para ${inicio}`
       : `${passosCiclo.join(', ')}…`
   }, [inicio, maximo])
+  const totalPrimeiroDia = inicio * Math.max(qtdNumeros, 1)
 
   function acrescentarNaLista(linhas: string, resumo: string) {
     setLista(atual => (atual.trim() ? `${atual.trim()}\n${linhas}` : linhas))
@@ -118,10 +123,10 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
     e.preventDefault()
     setErro(null)
     if (!modeloId) { setErro('Escolha o modelo com as mensagens do disparo.'); return }
-    if (!conexaoId) { setErro('Escolha por qual WhatsApp o disparo vai sair.'); return }
+    if (!conexaoIds.length) { setErro('Escolha por qual WhatsApp o disparo vai sair.'); return }
     setSalvando(true)
     const r = await criarProgressivoAction({
-      nome, modeloId, conexaoId, fluxoId: fluxoId || null, lista, janelaInicio, janelaFim, inicio, maximo,
+      nome, modeloId, conexaoIds, fluxoId: fluxoId || null, lista, janelaInicio, janelaFim, inicio, maximo,
       registrarEnviados: registrar, excluirJaEnviados: excluir,
     })
     setSalvando(false)
@@ -137,8 +142,11 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
           placeholder="Prospecção outubro" className={INPUT} />
       </div>
 
-      <NumeroEscolha id="prog-numero" numeros={numeros} valor={conexaoId} onChange={setConexaoId}
-        rotulo="Sai pelo WhatsApp" ajuda="A importação de grupo abaixo também usa este número." />
+      <NumerosEscolha numeros={numeros} valor={conexaoIds} onChange={setConexaoIds}
+        rotulo={numeros.length > 1 ? 'Sai pelos WhatsApps' : 'Sai pelo WhatsApp'}
+        ajuda={qtdNumeros > 1
+          ? `A lista é dividida entre os ${qtdNumeros} números e o envio por dia vale para cada um. Ninguém recebe duas vezes.`
+          : numeros.length > 1 ? 'Marque mais de um para dividir a lista e multiplicar os envios do dia.' : undefined} />
 
       {/* Mensagens */}
       <section>
@@ -165,11 +173,17 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
             )}
           </div>
         </div>
-        {importando && conexaoId && (
+        {importando && conexaoGrupo && qtdNumeros > 1 && (
+          <select value={conexaoGrupo} onChange={e => setNumeroGrupo(e.target.value)} aria-label="De qual WhatsApp ler os grupos"
+            className="w-full rounded-xl border border-border bg-input px-3 py-2 text-sm text-foreground outline-none focus-visible:border-primary">
+            {conexaoIds.map(id => <option key={id} value={id}>Grupos de {numeros.find(n => n.id === id)?.nome ?? 'número'}</option>)}
+          </select>
+        )}
+        {importando && conexaoGrupo && (
           <ImportarGrupo
-            key={conexaoId}
-            conexaoId={conexaoId}
-            nomeNumero={numeros.find(n => n.id === conexaoId)?.nome ?? ''}
+            key={conexaoGrupo}
+            conexaoId={conexaoGrupo}
+            nomeNumero={numeros.find(n => n.id === conexaoGrupo)?.nome ?? ''}
             onFechar={() => setImportando(false)}
             onImportar={(linhas, resumo) => {
               acrescentarNaLista(linhas, resumo)
@@ -194,11 +208,11 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
         <p className={LABEL + ' mb-0'}>Ritmo</p>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor="prog-ini" className="mb-1 block text-xs text-muted-foreground">Envios no 1º dia</label>
+            <label htmlFor="prog-ini" className="mb-1 block text-xs text-muted-foreground">Envios no 1º dia{qtdNumeros > 1 && ' (por número)'}</label>
             <input id="prog-ini" type="number" min={1} max={200} value={inicio} onChange={e => setInicio(Number(e.target.value))} className={INPUT + ' tabular-nums'} />
           </div>
           <div>
-            <label htmlFor="prog-max" className="mb-1 block text-xs text-muted-foreground">Até quantos por dia</label>
+            <label htmlFor="prog-max" className="mb-1 block text-xs text-muted-foreground">Até quantos por dia{qtdNumeros > 1 && ' (por número)'}</label>
             <input id="prog-max" type="number" min={1} max={200} value={maximo} onChange={e => setMaximo(Number(e.target.value))} className={INPUT + ' tabular-nums'} />
           </div>
           <div>
@@ -212,7 +226,10 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
         </div>
         {exemplo && (
           <div className="rounded-xl border border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
-            <p>Contatos por dia: <span className="font-medium text-foreground tabular-nums">{exemplo}</span>.</p>
+            <p>Contatos por dia{qtdNumeros > 1 && ' em cada número'}: <span className="font-medium text-foreground tabular-nums">{exemplo}</span>.</p>
+            {qtdNumeros > 1 && (
+              <p className="mt-1">No 1º dia saem <span className="font-medium text-foreground tabular-nums">{totalPrimeiroDia}</span> no total ({inicio} por cada um dos {qtdNumeros} números).</p>
+            )}
             <p className="mt-1">Cada contato recebe num horário aleatório entre {janelaInicio} e {janelaFim}, espaçado dos outros.</p>
             {dias > 0 && (
               <p className="mt-1">A lista termina em cerca de <span className="font-medium text-foreground tabular-nums">{dias}</span> dia{dias === 1 ? '' : 's'} com o WhatsApp conectado.</p>
@@ -239,7 +256,7 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
           className="rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent">
           ← Voltar
         </button>
-        <button type="submit" disabled={salvando || contatos.length === 0 || !modeloId || !conexaoId}
+        <button type="submit" disabled={salvando || contatos.length === 0 || !modeloId || !qtdNumeros}
           className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
           {salvando && <Loader2 className="h-4 w-4 animate-spin" />}
           {salvando ? 'Iniciando…' : `Iniciar disparo para ${contatos.length}`}

@@ -188,8 +188,11 @@ export async function removerNumeroAction(conexaoId: string): Promise<Result> {
     if (!alvo) return { error: 'Número não encontrado.' }
 
     const [camps, agds] = await Promise.all([
+      // Número único do disparo OU um dos números do progressivo (conexao_ids, migration 0047).
+      // conexaoId já foi validado como uuid por lerNumero.
       admin.from('campanhas_wa').select('id', { count: 'exact', head: true })
-        .eq('conta_id', contaId).eq('conexao_id', conexaoId).in('status', ['rascunho', 'agendada', 'enviando', 'pausada']),
+        .eq('conta_id', contaId).or(`conexao_id.eq.${conexaoId},conexao_ids.cs.{${conexaoId}}`)
+        .in('status', ['rascunho', 'agendada', 'enviando', 'pausada']),
       admin.from('envios_agendados').select('id', { count: 'exact', head: true })
         .eq('conta_id', contaId).eq('conexao_id', conexaoId).eq('status', 'pendente'),
     ])

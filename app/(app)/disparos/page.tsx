@@ -31,7 +31,7 @@ export default async function DisparosPage() {
         id, nome, status, tipo, total_destinatarios, total_enviados, total_falhas, total_pulados,
         agendado_para, iniciado_em, concluido_em, criado_em,
         janela_inicio, janela_fim, prog_inicio, prog_maximo, prog_dia, prog_planejado_em,
-        registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar_nome, etiqueta_remover_nome, acoes, conexao_id,
+        registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar_nome, etiqueta_remover_nome, acoes, conexao_id, conexao_ids,
         modelos_wa(nome, status)
       `)
       .eq('conta_id', contaId)
@@ -59,20 +59,20 @@ export default async function DisparosPage() {
 
   // Horários de hoje dos progressivos em andamento: o que já saiu e o que está agendado.
   const progressivas = (campanhas ?? []).filter(c => c.tipo === 'progressivo' && ['enviando', 'pausada'].includes(c.status)).map(c => c.id)
-  const agenda: Record<string, { hora: string; enviado: boolean }[]> = {}
+  const agenda: Record<string, { hora: string; enviado: boolean; conexaoId: string | null }[]> = {}
   if (progressivas.length) {
     const inicioHoje = instanteSP(dataSP(), '00:00').toISOString()
     const [agendados, enviados] = await Promise.all([
-      supabase.from('campanha_destinatarios').select('campanha_id, agendado_para')
+      supabase.from('campanha_destinatarios').select('campanha_id, agendado_para, conexao_id')
         .eq('conta_id', contaId).in('campanha_id', progressivas).eq('status', 'pendente').not('agendado_para', 'is', null)
         .order('agendado_para', { ascending: true }).limit(1000),
-      supabase.from('campanha_destinatarios').select('campanha_id, enviado_em')
+      supabase.from('campanha_destinatarios').select('campanha_id, enviado_em, conexao_id')
         .eq('conta_id', contaId).in('campanha_id', progressivas).eq('status', 'enviado').gte('enviado_em', inicioHoje)
         .order('enviado_em', { ascending: true }).limit(1000),
     ])
     if (agendados.error || enviados.error) console.error('[disparos] leitura da agenda falhou', { contaId, erro: agendados.error ?? enviados.error })
-    for (const d of enviados.data ?? []) (agenda[d.campanha_id] ??= []).push({ hora: d.enviado_em as string, enviado: true })
-    for (const d of agendados.data ?? []) (agenda[d.campanha_id] ??= []).push({ hora: d.agendado_para as string, enviado: false })
+    for (const d of enviados.data ?? []) (agenda[d.campanha_id] ??= []).push({ hora: d.enviado_em as string, enviado: true, conexaoId: d.conexao_id })
+    for (const d of agendados.data ?? []) (agenda[d.campanha_id] ??= []).push({ hora: d.agendado_para as string, enviado: false, conexaoId: d.conexao_id })
   }
 
   return (

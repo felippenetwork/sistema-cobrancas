@@ -26,6 +26,43 @@ export function numeroPadrao(numeros: NumeroWhatsApp[]): string {
   return (conectados.find(n => n.principal) ?? conectados[0] ?? numeros.find(n => n.principal) ?? numeros[0])?.id ?? ''
 }
 
+/** Vários números de uma vez (disparo progressivo). Com um número só na conta, mostra só ele. */
+export function NumerosEscolha({ numeros, valor, onChange, rotulo = 'Sai pelos WhatsApps', ajuda }: {
+  numeros: NumeroWhatsApp[]
+  valor: string[]
+  onChange: (ids: string[]) => void
+  rotulo?: string
+  ajuda?: string
+}) {
+  if (numeros.length <= 1) {
+    return <NumeroEscolha id="numeros-unico" numeros={numeros} valor={valor[0] ?? ''} onChange={id => onChange(id ? [id] : [])} rotulo={rotulo} ajuda={ajuda} />
+  }
+  const alternar = (id: string) => onChange(valor.includes(id) ? valor.filter(v => v !== id) : [...valor, id])
+  const fora = numeros.filter(n => valor.includes(n.id) && n.status !== 'conectado')
+  return (
+    <fieldset>
+      <legend className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <Smartphone className="h-3.5 w-3.5" aria-hidden /> {rotulo}
+      </legend>
+      <div className="space-y-1.5">
+        {numeros.map(n => (
+          <label key={n.id} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm transition ${valor.includes(n.id) ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/50'}`}>
+            <input type="checkbox" checked={valor.includes(n.id)} onChange={() => alternar(n.id)} className="h-4 w-4 accent-primary" />
+            <span className="min-w-0 flex-1 truncate text-foreground">{rotuloNumero(n)}</span>
+          </label>
+        ))}
+      </div>
+      {fora.length > 0 ? (
+        <p className="mt-1 text-xs text-warning">
+          {fora.map(n => `"${n.nome}"`).join(', ')} {fora.length === 1 ? 'não está conectado e não envia' : 'não estão conectados e não enviam'} até reconectar. <Link href="/conexao" className="font-medium underline">Conectar</Link>
+        </p>
+      ) : ajuda ? (
+        <p className="mt-1 text-xs text-muted-foreground">{ajuda}</p>
+      ) : null}
+    </fieldset>
+  )
+}
+
 export function NumeroEscolha({ id, numeros, valor, onChange, rotulo = 'Por qual WhatsApp', ajuda, permitirTodos, name }: {
   id: string
   numeros: NumeroWhatsApp[]
