@@ -6,10 +6,12 @@ import type { PreferenciaNome, ResumoGrupo } from '@/lib/disparo/extracao'
 import { importarGrupoAction, listarGruposAction } from '../_actions'
 
 /**
- * Escolhe um grupo/comunidade do WhatsApp conectado e devolve as linhas "Nome; número" para a
- * lista do disparo. Buscar grupos grandes pode levar dezenas de segundos — a tela avisa.
+ * Escolhe um grupo/comunidade de UM WhatsApp da conta (o escolhido no disparo) e devolve as
+ * linhas "Nome; número" para a lista. Buscar grupos grandes pode levar dezenas de segundos — a tela avisa.
  */
-export function ImportarGrupo({ onImportar, onFechar }: {
+export function ImportarGrupo({ conexaoId, nomeNumero, onImportar, onFechar }: {
+  conexaoId: string
+  nomeNumero: string
   onImportar: (linhas: string, resumo: string) => void
   onFechar: () => void
 }) {
@@ -22,19 +24,19 @@ export function ImportarGrupo({ onImportar, onFechar }: {
 
   useEffect(() => {
     let vivo = true
-    listarGruposAction().then(r => {
+    listarGruposAction(conexaoId).then(r => {
       if (!vivo) return
       if (r.error) setErro(r.error)
       else setGrupos(r.grupos ?? [])
     })
     return () => { vivo = false }
-  }, [])
+  }, [conexaoId])
 
   async function importar() {
     if (!escolhido) return
     setErro(null)
     setImportando(true)
-    const r = await importarGrupoAction({ jid: escolhido.jid, preferencia })
+    const r = await importarGrupoAction({ conexaoId, jid: escolhido.jid, preferencia })
     setImportando(false)
     if (r.error || !r.linhas) { setErro(r.error ?? 'Nada para importar.'); return }
     const partes = [`${r.total} contato${r.total === 1 ? '' : 's'} de "${escolhido.nome}"`]
@@ -50,7 +52,7 @@ export function ImportarGrupo({ onImportar, onFechar }: {
   return (
     <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
       <div className="flex items-center justify-between">
-        <p className="text-xs font-medium text-foreground">Importar de grupo ou comunidade</p>
+        <p className="text-xs font-medium text-foreground">Importar de grupo ou comunidade{nomeNumero && <span className="font-normal text-muted-foreground"> · grupos de {nomeNumero}</span>}</p>
         <button type="button" onClick={onFechar} className="text-xs text-muted-foreground hover:text-foreground">Fechar</button>
       </div>
 

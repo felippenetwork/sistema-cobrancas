@@ -7,10 +7,12 @@ import {
   alternarFluxoAction, ativarRecebimentoAction, excluirFluxoAction, historicoAction, mudarConversaAction,
   type MensagemHistorico,
 } from '../_actions'
+import type { NumeroWhatsApp } from '@/lib/whatsapp/conexoes'
 
-type Fluxo = { id: string; nome: string; ativo: boolean; etapas: number; palavras: string[]; etiquetas: string[]; excluidas: string[]; boasVindas: 'todos' | 'novos' | null }
+type Numero = NumeroWhatsApp & { recebimentoLigado: boolean }
+type Fluxo = { id: string; nome: string; ativo: boolean; etapas: number; palavras: string[]; etiquetas: string[]; excluidas: string[]; boasVindas: 'todos' | 'novos' | null; conexaoId: string | null }
 type Conversa = {
-  id: string; celular: string; nome: string | null; fluxo: string | null
+  id: string; celular: string; nome: string | null; fluxo: string | null; conexaoId: string | null
   status: 'ativa' | 'humano' | 'encerrada' | 'descadastrado'; emEtapa: boolean; atualizado_em: string
 }
 
@@ -24,12 +26,13 @@ const SITUACAO: Record<Conversa['status'], { rotulo: string; cls: string }> = {
 const quando = (iso: string) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 const telefone = (c: string) => `+${c}`
 
-export function ChatbotClient({ conectado, recebimentoLigado, fluxos, conversas }: {
-  conectado: boolean
-  recebimentoLigado: boolean
+export function ChatbotClient({ numeros, fluxos, conversas }: {
+  numeros: Numero[]
   fluxos: Fluxo[]
   conversas: Conversa[]
 }) {
+  const varios = numeros.length > 1
+  const nomeDoNumero = (id: string | null) => (id ? numeros.find(n => n.id === id)?.nome ?? 'número removido' : 'todos os números')
   const [aba, setAba]             = useState<'fluxos' | 'contatos'>('fluxos')
   const [erro, setErro]           = useState<string | null>(null)
   const [aviso, setAviso]         = useState<string | null>(null)
@@ -64,27 +67,41 @@ export function ChatbotClient({ conectado, recebimentoLigado, fluxos, conversas 
         </Link>
       </div>
 
-      {/* Recebimento de mensagens */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">
-            Recebimento de mensagens: {recebimentoLigado ? 'ligado' : 'desligado'}
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {!conectado ? 'Conecte o WhatsApp em Conexão WA para o robô funcionar.'
-              : recebimentoLigado ? 'O WhatsApp avisa o sistema de cada mensagem recebida. Se o robô parar de responder, ligue de novo.'
-              : 'Sem isso o robô não fica sabendo das mensagens. Ligue uma vez; reconectar o WhatsApp mantém ligado.'}
-          </p>
+      {/* Recebimento de mensagens — um por número */}
+      {numeros.length === 0 ? (
+        <div className="rounded-2xl border border-border bg-card p-4 text-sm text-muted-foreground">
+          Conecte um WhatsApp em <Link href="/conexao" className="font-medium text-primary hover:underline">Conexão WA</Link> para o robô funcionar.
         </div>
-        <button
-          onClick={() => executar('webhook', ativarRecebimentoAction, 'Recebimento de mensagens ligado.')}
-          disabled={!conectado || ocupado === 'webhook'}
-          className="flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border px-3 py-2 text-sm text-foreground transition hover:border-primary disabled:opacity-50"
-        >
-          {ocupado === 'webhook' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
-          {recebimentoLigado ? 'Ligar de novo' : 'Ligar recebimento'}
-        </button>
-      </div>
+      ) : (
+        <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+          {numeros.map(n => {
+            const conectado = n.status === 'conectado'
+            const chave = `webhook-${n.id}`
+            return (
+              <div key={n.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-foreground">
+                    {varios && <>{n.nome}: </>}Recebimento de mensagens {n.recebimentoLigado ? 'ligado' : 'desligado'}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {!conectado ? `Conecte ${varios ? `"${n.nome}"` : 'o WhatsApp'} em Conexão WA para o robô funcionar nele.`
+                      : n.recebimentoLigado ? 'O WhatsApp avisa o sistema de cada mensagem recebida. Se o robô parar de responder, ligue de novo.'
+                      : 'Sem isso o robô não fica sabendo das mensagens deste número. Ligue uma vez; reconectar mantém ligado.'}
+                  </p>
+                </div>
+                <button
+                  onClick={() => executar(chave, () => ativarRecebimentoAction(n.id), `Recebimento de mensagens ligado${varios ? ` em ${n.nome}` : ''}.`)}
+                  disabled={!conectado || ocupado === chave}
+                  className="flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border px-3 py-2 text-sm text-foreground transition hover:border-primary disabled:opacity-50"
+                >
+                  {ocupado === chave ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
+                  {n.recebimentoLigado ? 'Ligar de novo' : 'Ligar recebimento'}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       {erro && <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{erro}</p>}
       {aviso && <p role="status" className="rounded-xl bg-primary/10 px-3 py-2 text-sm text-foreground">{aviso}</p>}
@@ -128,6 +145,7 @@ export function ChatbotClient({ conectado, recebimentoLigado, fluxos, conversas 
                       </span>
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">
+                      {varios && <>{f.conexaoId ? `Em ${nomeDoNumero(f.conexaoId)}` : 'Em todos os números'} · </>}
                       <span className="tabular-nums">{f.etapas}</span> mensage{f.etapas === 1 ? 'm' : 'ns'} · {gatilhos.length ? gatilhos.join(' · ') : 'começa só por resposta a disparo'}
                       {f.excluidas.length > 0 && ` · fora: ${f.excluidas.join(', ')}`}
                     </p>
@@ -170,7 +188,7 @@ export function ChatbotClient({ conectado, recebimentoLigado, fluxos, conversas 
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${s.cls}`}>{s.rotulo}</span>
                   </div>
                   <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                    {c.nome && `${telefone(c.celular)} · `}{c.fluxo ?? 'sem automação'} · {quando(c.atualizado_em)}
+                    {c.nome && `${telefone(c.celular)} · `}{varios && `${nomeDoNumero(c.conexaoId)} · `}{c.fluxo ?? 'sem automação'} · {quando(c.atualizado_em)}
                   </p>
                 </button>
                 {acoes.length > 0 && (

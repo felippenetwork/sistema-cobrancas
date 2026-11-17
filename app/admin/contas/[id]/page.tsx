@@ -21,7 +21,7 @@ export default async function EditContaPage({
 
   const { data: conta } = await admin
     .from('contas')
-    .select('id, nome_empresa, status, validade_plano, limite_clientes, owner_user_id, created_at')
+    .select('id, nome_empresa, status, validade_plano, limite_clientes, limite_whatsapps, owner_user_id, created_at')
     .eq('id', id)
     .single()
 
@@ -92,6 +92,7 @@ export default async function EditContaPage({
               nome_empresa: conta.nome_empresa,
               validade_plano: conta.validade_plano as string | null,
               limite_clientes: conta.limite_clientes as number,
+              limite_whatsapps: conta.limite_whatsapps,
             }} />
           </section>
 

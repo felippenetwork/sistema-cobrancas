@@ -23,7 +23,7 @@ export default async function DashboardPage({
     { data: cobrancasAtivas },
     { data: parcelasDoMes },
     { data: lancamentosDoMes },
-    { data: conexao },
+    { data: conexoes },
   ] = await Promise.all([
     supabase.from('clientes').select('*', { count: 'exact', head: true }).is('deleted_at', null),
 
@@ -41,9 +41,9 @@ export default async function DashboardPage({
       .gte('data', inicio)
       .lte('data', fim),
 
+    // RLS limita à conta do usuário. Vários números por conta (migration 0046).
     supabase.from('conexoes')
-      .select('status, numero_conectado')
-      .maybeSingle(),
+      .select('nome, status, principal'),
   ])
 
   // ── KPIs financeiros (§6 regras-financeiras) ─────────────────────────────
@@ -59,8 +59,10 @@ export default async function DashboardPage({
   const emAberto = (parcelasDoMes ?? []).filter(p => p.status === 'aberta').length
   const pagas    = (parcelasDoMes ?? []).filter(p => p.status === 'paga').length
 
-  const waStatus = conexao?.status ?? null
-  const waOff    = !waStatus || waStatus !== 'conectado'
+  // Principal fora = cobranças automáticas paradas (alerta forte). Outro número fora = aviso leve.
+  const principal    = (conexoes ?? []).find(c => c.principal)
+  const waOff        = principal?.status !== 'conectado'
+  const outrosFora   = (conexoes ?? []).filter(c => !c.principal && c.status !== 'conectado').map(c => c.nome)
 
   return (
     <div className="p-8">
@@ -76,10 +78,21 @@ export default async function DashboardPage({
         <div className="mb-6 flex items-center gap-3 rounded-lg border border-destructive/40 bg-destructive-bg px-4 py-3">
           <WifiOff className="h-4 w-4 shrink-0 text-destructive" />
           <p className="text-sm text-destructive">
-            <span className="font-semibold">WhatsApp desconectado</span> — as notificações automáticas estão pausadas.
+            <span className="font-semibold">{principal ? `WhatsApp principal (${principal.nome}) desconectado` : 'WhatsApp desconectado'}</span> — as notificações automáticas estão pausadas.
           </p>
           <Link href="/conexao" className="ml-auto shrink-0 text-xs text-destructive underline hover:opacity-80">
             Conectar
+          </Link>
+        </div>
+      )}
+      {outrosFora.length > 0 && (
+        <div className="mb-6 flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
+          <WifiOff className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <p className="text-sm text-muted-foreground">
+            Desconectado{outrosFora.length === 1 ? '' : 's'}: <span className="font-medium text-foreground">{outrosFora.join(', ')}</span> — disparos, agendamentos e robô desse{outrosFora.length === 1 ? '' : 's'} número{outrosFora.length === 1 ? '' : 's'} esperam a reconexão.
+          </p>
+          <Link href="/conexao" className="ml-auto shrink-0 text-xs text-foreground underline hover:opacity-80">
+            Ver
           </Link>
         </div>
       )}

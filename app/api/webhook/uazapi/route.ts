@@ -42,16 +42,18 @@ export async function POST(req: NextRequest) {
 
     const supabase = createAdminClient()
 
-    // Busca a conta pelo token da instância
+    // Busca o número (e a conta) pelo token da instância
     const { data: conexao } = await supabase
       .from('conexoes')
-      .select('conta_id')
+      .select('id, conta_id')
       .eq('uazapi_instance_token', instanceToken)
       .maybeSingle()
 
     if (!conexao) return NextResponse.json({ ok: true })
 
     const contaId = conexao.conta_id as string
+    // Vários números por conta (migration 0046): atualiza só o número dono deste token.
+    const conexaoId = conexao.id as string
 
     // Extrai dados do payload
     const data     = (payload.data || payload.Data || payload) as Record<string, unknown>
@@ -70,14 +72,14 @@ export async function POST(req: NextRequest) {
         qr_code:          null,
         numero_conectado: phone,
         ultima_conexao:   new Date().toISOString(),
-      }).eq('conta_id', contaId)
+      }).eq('id', conexaoId).eq('conta_id', contaId)
       if (error) console.error('[webhook/uazapi] conexoes.update.conectado', error, { contaId })
 
     } else if (qrcode) {
       const { error } = await supabase.from('conexoes').update({
         status:  'conectando',
         qr_code: qrcode,
-      }).eq('conta_id', contaId)
+      }).eq('id', conexaoId).eq('conta_id', contaId)
       if (error) console.error('[webhook/uazapi] conexoes.update.conectando', error, { contaId })
 
     } else {
@@ -85,7 +87,7 @@ export async function POST(req: NextRequest) {
       const { error } = await supabase.from('conexoes').update({
         status:  'desconectado',
         qr_code: null,
-      }).eq('conta_id', contaId)
+      }).eq('id', conexaoId).eq('conta_id', contaId)
       if (error) console.error('[webhook/uazapi] conexoes.update.desconectado', error, { contaId })
     }
 

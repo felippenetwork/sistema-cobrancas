@@ -9,6 +9,7 @@ type Conta = {
   nome_empresa: string
   validade_plano: string | null
   limite_clientes: number
+  limite_whatsapps: number
 }
 
 const INPUT_CLS =
@@ -51,6 +52,17 @@ export function EditContaForm({ conta }: { conta: Conta }) {
             type="number" name="limite_clientes"
             min="1" max="10000"
             defaultValue={conta.limite_clientes}
+            className={INPUT_CLS}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor="limite-whatsapps" className="block text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            Números de WhatsApp
+          </label>
+          <input
+            id="limite-whatsapps" type="number" name="limite_whatsapps"
+            min="1" max="20" required
+            defaultValue={conta.limite_whatsapps}
             className={INPUT_CLS}
           />
         </div>

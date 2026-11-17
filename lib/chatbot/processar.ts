@@ -34,7 +34,8 @@ const DISPARO_RECENTE_MS = 7 * 24 * 60 * 60_000
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
-export type ContaWebhook = { contaId: string; token: string; numeroConectado: string | null }
+/** Número da conta que recebeu a mensagem (vários por conta, migration 0046). */
+export type ContaWebhook = { contaId: string; conexaoId: string; token: string; numeroConectado: string | null }
 
 type Conversa = EstadoConversa & { id: string; nome: string | null; versao: number; ocupado_ate: string | null; iniciado_em: string }
 
@@ -44,17 +45,18 @@ export type Resultado =
 
 // ── Leituras ──────────────────────────────────────────────────────────────────
 
-async function carregarFluxos(supabase: Supabase, contaId: string): Promise<FluxoAtivo[] | null> {
+/** Automações ligadas que valem para este número: as dele e as de "todos os números" (conexao_id null). */
+async function carregarFluxos(supabase: Supabase, contaId: string, conexaoId: string): Promise<FluxoAtivo[] | null> {
   const { data, error } = await supabase
     .from('bot_fluxos')
-    .select('id, nome, etapas, gatilho_palavras, gatilho_etiquetas, excluir_etiquetas, palavras_humano, msg_nao_entendi, msg_humano, aviso_numero, boas_vindas, boas_vindas_clientes')
+    .select('id, nome, etapas, gatilho_palavras, gatilho_etiquetas, excluir_etiquetas, palavras_humano, msg_nao_entendi, msg_humano, aviso_numero, boas_vindas, boas_vindas_clientes, conexao_id')
     .eq('conta_id', contaId)
     .eq('ativo', true)
   if (error) {
     console.error(`${log} leitura dos fluxos falhou`, { contaId, error })
     return null
   }
-  return (data ?? []).flatMap(f => {
+  return (data ?? []).filter(f => !f.conexao_id || f.conexao_id === conexaoId).flatMap(({ conexao_id: _, ...f }) => {
     const etapas = schemaEtapas.safeParse(f.etapas)
     if (!etapas.success) {
       console.error(`${log} fluxo com etapas inválidas ignorado`, { contaId, fluxoId: f.id })
@@ -69,7 +71,7 @@ async function carregarFluxos(supabase: Supabase, contaId: string): Promise<Flux
  * ativo) — e só se o disparo saiu DEPOIS do começo da última conversa: quem já passou pelo
  * fluxo não recomeça a cada mensagem.
  */
-async function fluxoDoDisparo(supabase: Supabase, contaId: string, celular: string, fluxoIds: string[], desdeConversa: string | null): Promise<string | null> {
+async function fluxoDoDisparo(supabase: Supabase, contaId: string, conexaoId: string, celular: string, fluxoIds: string[], desdeConversa: string | null): Promise<string | null> {
   if (!fluxoIds.length) return null
   const limite = new Date(Date.now() - DISPARO_RECENTE_MS).toISOString()
   const desde = desdeConversa && desdeConversa > limite ? desdeConversa : limite
@@ -86,8 +88,9 @@ async function fluxoDoDisparo(supabase: Supabase, contaId: string, celular: stri
     if (error) console.error(`${log} leitura dos disparos do contato falhou`, { contaId, error })
     return null
   }
+  // Só disparo que saiu por ESTE número: resposta num número não puxa o fluxo do disparo de outro.
   const { data: camps, error: campErr } = await supabase
-    .from('campanhas_wa').select('id, fluxo_id').eq('conta_id', contaId)
+    .from('campanhas_wa').select('id, fluxo_id').eq('conta_id', contaId).eq('conexao_id', conexaoId)
     .in('id', [...new Set(dests.map(d => d.campanha_id))]).in('fluxo_id', fluxoIds)
   if (campErr) {
     console.error(`${log} leitura do fluxo do disparo falhou`, { contaId, campErr })
@@ -116,25 +119,27 @@ async function registrar(supabase: Supabase, contaId: string, conversaId: string
   return error
 }
 
-async function garantirConversa(supabase: Supabase, contaId: string, msg: MensagemWebhook & { celular: string }, atual: Conversa | null): Promise<Conversa | null> {
+async function garantirConversa(supabase: Supabase, conta: ContaWebhook, msg: MensagemWebhook & { celular: string }, atual: Conversa | null): Promise<Conversa | null> {
   if (atual) return atual
+  const { contaId, conexaoId } = conta
   const agora = new Date().toISOString()
   const { error } = await supabase.from('bot_conversas').insert({
-    conta_id: contaId, celular: msg.celular, nome: msg.nome, status: 'encerrada',
+    conta_id: contaId, conexao_id: conexaoId, celular: msg.celular, nome: msg.nome, status: 'encerrada',
     variaveis: {}, nao_entendi: 0, versao: 0, ocupado_ate: null, fluxos_recebidos: [], iniciado_em: agora, atualizado_em: agora,
   })
   if (error && error.code !== '23505') {
-    console.error(`${log} criar conversa falhou`, { contaId, error })
+    console.error(`${log} criar conversa falhou`, { contaId, conexaoId, error })
     return null
   }
-  return lerConversa(supabase, contaId, msg.celular)
+  return lerConversa(supabase, conta, msg.celular)
 }
 
-async function lerConversa(supabase: Supabase, contaId: string, celular: string): Promise<Conversa | null> {
+/** A conversa do contato NESTE número (cada número tem a sua, migration 0046). */
+async function lerConversa(supabase: Supabase, conta: ContaWebhook, celular: string): Promise<Conversa | null> {
   const { data, error } = await supabase
     .from('bot_conversas')
     .select('id, nome, status, fluxo_id, etapa_id, variaveis, nao_entendi, atualizado_em, iniciado_em, versao, ocupado_ate, fluxos_recebidos')
-    .eq('conta_id', contaId).eq('celular', celular).maybeSingle()
+    .eq('conta_id', conta.contaId).eq('conexao_id', conta.conexaoId).eq('celular', celular).maybeSingle()
   if (error) throw new Error(`leitura da conversa: ${error.message}`)
   return data ? { ...data, variaveis: (data.variaveis ?? {}) as Record<string, string> } as Conversa : null
 }
@@ -194,7 +199,7 @@ export async function processarMensagem(
 
   let conversa: Conversa | null
   try {
-    conversa = await lerConversa(supabase, contaId, celular)
+    conversa = await lerConversa(supabase, conta, celular)
   } catch (err) {
     console.error(`${log} leitura da conversa falhou`, { contaId, err })
     return 'erro'
@@ -212,7 +217,7 @@ export async function processarMensagem(
     return 'dono_respondeu'
   }
 
-  const fluxos = await carregarFluxos(supabase, contaId)
+  const fluxos = await carregarFluxos(supabase, contaId, conta.conexaoId)
   if (!fluxos) return 'erro'
   const ehSair = ehUmaDas(msg.texto, PALAVRAS_SAIR)
   if (!conversa && !fluxos.length && !ehSair) return 'sem_fluxo'
@@ -223,7 +228,7 @@ export async function processarMensagem(
   }
   const andamento = conversa?.status === 'ativa' && agora.getTime() - new Date(conversa.atualizado_em).getTime() <= EXPIRA_CONVERSA_MS
   if (!andamento && fluxos.length) {
-    base.fluxoDoDisparo = await fluxoDoDisparo(supabase, contaId, celular, fluxos.map(f => f.id), conversa?.iniciado_em ?? null)
+    base.fluxoDoDisparo = await fluxoDoDisparo(supabase, contaId, conta.conexaoId, celular, fluxos.map(f => f.id), conversa?.iniciado_em ?? null)
   }
   let etiquetas: string[] | null = msg.etiquetas
   if (etiquetas === null && precisaDeEtiquetas(base)) {
@@ -237,7 +242,7 @@ export async function processarMensagem(
   if (decisao.tipo === 'ignorar' && !conversa) return 'ignorada'
 
   // Daqui em diante existe conversa: grava a mensagem (e barra a repetida) antes de responder.
-  const c = await garantirConversa(supabase, contaId, { ...msg, celular }, conversa)
+  const c = await garantirConversa(supabase, conta, { ...msg, celular }, conversa)
   if (!c) return 'erro'
   const regErr = await registrar(supabase, contaId, c.id, 'recebida', msg.texto || `[${msg.midia ?? 'mensagem sem texto'}]`, msg.waId)
   if (regErr?.code === '23505') return 'repetida'

@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { passosDoModelo, resumoDosPassos, schemaPassos } from '@/lib/disparo/passos'
+import { listarNumeros } from '@/lib/whatsapp/conexoes'
 import { AgendamentosClient, type LinhaAgendamento } from './_components/agendamentos-client'
 
 export const metadata = { title: 'Agendamentos' }
@@ -18,7 +19,7 @@ export default async function AgendamentosPage() {
     supabase.from('clientes').select('id, nome, sobrenome, celular')
       .eq('conta_id', contaId).is('deleted_at', null).not('celular', 'is', null).order('nome').limit(2000),
     supabase.from('modelos_wa').select('id, nome, corpo, passos').eq('conta_id', contaId).order('nome'),
-    supabase.from('envios_agendados').select('id, cliente_id, celular, nome, passos, agendado_para, status, erro, aviso, enviado_em, clientes(nome, sobrenome)')
+    supabase.from('envios_agendados').select('id, cliente_id, conexao_id, celular, nome, passos, agendado_para, status, erro, aviso, enviado_em, clientes(nome, sobrenome)')
       .eq('conta_id', contaId).order('agendado_para', { ascending: false }).limit(200),
     // Mensagens avulsas da tela antiga (só clientes, só texto) — continuam saindo pelo cron.
     supabase.from('notificacoes_enviadas').select('id, status, mensagem_final, agendado_para, enviado_em, clientes(nome, sobrenome, celular)')
@@ -30,6 +31,9 @@ export default async function AgendamentosPage() {
     console.error('[agendamentos] leitura falhou', { contaId, erro })
     throw new Error('Não foi possível carregar os agendamentos.')
   }
+  const numeros = await listarNumeros(supabase, contaId)
+  // Mensagens avulsas antigas são cobrança: saem pelo número principal.
+  const principal = numeros.find(n => n.principal)?.id ?? null
 
   const nomeCompleto = (c: { nome: string | null; sobrenome: string | null } | null) =>
     c ? [c.nome, c.sobrenome].filter(Boolean).join(' ') || null : null
@@ -39,12 +43,12 @@ export default async function AgendamentosPage() {
       const passos = schemaPassos.safeParse(e.passos)
       const cliente = e.clientes as unknown as { nome: string | null; sobrenome: string | null } | null
       return {
-        id: e.id, antigo: false, celular: e.celular, nome: nomeCompleto(cliente) ?? e.nome,
+        id: e.id, antigo: false, celular: e.celular, nome: nomeCompleto(cliente) ?? e.nome, conexaoId: e.conexao_id,
         resumo: passos.success ? resumoDosPassos(passos.data) : '',
         agendado_para: e.agendado_para, status: e.status, erro: e.erro, aviso: e.aviso, enviado_em: e.enviado_em,
         // Só o que ainda não saiu pode ser editado.
         edicao: e.status === 'pendente' && passos.success
-          ? { clienteId: e.cliente_id, celular: e.celular, nome: e.nome, passos: passos.data }
+          ? { clienteId: e.cliente_id, celular: e.celular, nome: e.nome, passos: passos.data, conexaoId: e.conexao_id }
           : null,
       }
     }),
@@ -53,7 +57,7 @@ export default async function AgendamentosPage() {
       const status = a.status === 'fila' || a.status === 'processando' ? 'pendente' as const
         : a.status === 'enviado' ? 'enviado' as const : a.status === 'falhou' ? 'falhou' as const : 'cancelado' as const
       return {
-        id: a.id, antigo: true, celular: cliente?.celular ?? '', nome: nomeCompleto(cliente),
+        id: a.id, antigo: true, celular: cliente?.celular ?? '', nome: nomeCompleto(cliente), conexaoId: principal,
         resumo: a.mensagem_final ?? '', agendado_para: a.agendado_para as string, status,
         erro: null, aviso: null, enviado_em: a.enviado_em, edicao: null,
       }
@@ -63,6 +67,7 @@ export default async function AgendamentosPage() {
   return (
     <AgendamentosClient
       linhas={linhas}
+      numeros={numeros}
       clientes={(clientes.data ?? []).map(c => ({ id: c.id, nome: nomeCompleto(c) ?? 'Sem nome', celular: c.celular as string }))}
       modelos={(modelos.data ?? []).flatMap(m => {
         const passos = passosDoModelo(m)

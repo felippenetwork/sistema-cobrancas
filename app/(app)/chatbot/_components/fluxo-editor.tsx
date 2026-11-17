@@ -17,6 +17,8 @@ import { listarEtiquetasAction } from '../../disparos/_actions'
 import { PassosEditor, midiaSemArquivo, novoPasso, paraEditavel, paraEnvio, passoDeAcao, type PassoEditavel } from '../../disparos/_components/passos-editor'
 import { salvarFluxoAction } from '../_actions'
 import { acaoIncompleta } from '../../disparos/_components/acoes-editor'
+import { NumeroEscolha, TODOS_OS_NUMEROS } from '../../_components/numero-escolha'
+import type { NumeroWhatsApp } from '@/lib/whatsapp/conexoes'
 import { Simulador } from './simulador'
 
 type EtiquetaSel = { id: string; nome: string }
@@ -27,6 +29,8 @@ export type FluxoInicial = {
   gatilhoPalavras: string[]; gatilhoEtiquetas: EtiquetaSel[]; excluirEtiquetas: EtiquetaSel[]
   palavrasHumano: string[]; msgNaoEntendi: string; msgHumano: string; avisoNumero: string
   boasVindas: boolean; boasVindasClientes: boolean
+  /** Número em que a automação responde; null = todos. */
+  conexaoId: string | null
 }
 
 const INPUT = 'w-full rounded-xl border border-border bg-input px-3 py-2.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20'
@@ -81,6 +85,8 @@ const nomeDoNo = (n: NoTela) => {
 
 /** Respostas guardadas nas perguntas da automação: viram botão de inserir em todas as mensagens. */
 const VariaveisDaAutomacao = createContext<string[]>([])
+/** Número da automação: as etiquetas das ações vêm dele (null = todos → as do principal). */
+const NumeroDaAutomacao = createContext<string | null>(null)
 
 function respostasGuardadas(no: NoTela): string[] {
   const filhos = [...no.opcoes.map(o => o.cont), no.aposPergunta].flatMap(c => (c.resposta ? respostasGuardadas(c.resposta) : []))
@@ -236,13 +242,14 @@ function NoEditor({ no, onChange, nivel, raiz = false, semRespostas = false }: {
   no: NoTela; onChange: (n: NoTela) => void; nivel: number; raiz?: boolean; semRespostas?: boolean
 }) {
   const variaveis = useContext(VariaveisDaAutomacao)
+  const conexaoDaAutomacao = useContext(NumeroDaAutomacao)
   const mudarDepois = (depois: Depois) => onChange({
     ...no, depois,
     opcoes: depois === 'menu' && !no.opcoes.length ? [{ rotulo: '', cont: continuacaoFim() }, { rotulo: '', cont: continuacaoFim() }] : no.opcoes,
   })
   return (
     <div className="space-y-4">
-      <PassosEditor passos={no.passos} onChange={p => onChange({ ...no, passos: p })} variaveis={variaveis} />
+      <PassosEditor passos={no.passos} onChange={p => onChange({ ...no, passos: p })} variaveis={variaveis} conexaoId={conexaoDaAutomacao} />
       <div className="space-y-2">
         <p className={LABEL}>Depois dessa mensagem</p>
         <Escolha rotulo="Depois dessa mensagem" valor={no.depois} opcoes={raiz ? DEPOIS.filter(d => d.valor !== 'inicio') : DEPOIS} onChange={mudarDepois} />
@@ -256,7 +263,7 @@ function NoEditor({ no, onChange, nivel, raiz = false, semRespostas = false }: {
 
 // ── Assistente ────────────────────────────────────────────────────────────────
 
-export function FluxoEditor({ fluxoId, inicial }: { fluxoId: string | null; inicial: FluxoInicial | null }) {
+export function FluxoEditor({ fluxoId, inicial, numeros }: { fluxoId: string | null; inicial: FluxoInicial | null; numeros: NumeroWhatsApp[] }) {
   const router = useRouter()
   const [{ raizInicial, perdeu }] = useState(() => {
     if (!inicial?.etapas.length) return { raizInicial: exemplo(), perdeu: false }
@@ -278,6 +285,10 @@ export function FluxoEditor({ fluxoId, inicial }: { fluxoId: string | null; inic
   const [avisoNumero, setAvisoNumero]   = useState(inicial?.avisoNumero ?? '')
   const [boasVindas, setBoasVindas]     = useState(inicial?.boasVindas ?? false)
   const [bvClientes, setBvClientes]     = useState(inicial?.boasVindasClientes ?? false)
+  // Automação nova: com um número só, vale para ele; com vários, começa em "todos" até escolher.
+  const [numero, setNumero]             = useState<string>(() =>
+    inicial ? inicial.conexaoId ?? TODOS_OS_NUMEROS : numeros.length === 1 ? numeros[0].id : TODOS_OS_NUMEROS)
+  const conexaoId = numero === TODOS_OS_NUMEROS ? null : numero
   const [etiquetas, setEtiquetas]       = useState<UazapiEtiqueta[] | null>(null)
   const [erroEtiquetas, setErroEtq]     = useState<string | null>(null)
   const [salvando, setSalvando]         = useState(false)
@@ -285,15 +296,17 @@ export function FluxoEditor({ fluxoId, inicial }: { fluxoId: string | null; inic
   const [salvo, setSalvo]               = useState(false)
   const [simAberto, setSimAberto]       = useState(false)
 
+  // Etiquetas do número da automação ("todos" = as do principal: cada número tem as suas).
   useEffect(() => {
     let vivo = true
-    listarEtiquetasAction().then(r => {
+    setEtiquetas(null); setErroEtq(null)
+    listarEtiquetasAction(conexaoId).then(r => {
       if (!vivo) return
       if (r.error) setErroEtq(r.error)
       else setEtiquetas(r.etiquetas ?? [])
     })
     return () => { vivo = false }
-  }, [])
+  }, [conexaoId])
 
   const etapas = arvoreParaEtapas(raiz, {
     nome: nomeDoNo,
@@ -318,7 +331,7 @@ export function FluxoEditor({ fluxoId, inicial }: { fluxoId: string | null; inic
       nome, ativo, etapas: etapasSalvar,
       gatilhoPalavras: palavrasGatilho, gatilhoEtiquetas: gatEtiquetas, excluirEtiquetas: excEtiquetas,
       palavrasHumano: listaDePalavras(palavrasHumano), msgNaoEntendi, msgHumano, avisoNumero,
-      boasVindas, boasVindasClientes: bvClientes,
+      boasVindas, boasVindasClientes: bvClientes, conexaoId,
     })
     setSalvando(false)
     if (r.error || !r.id) { setErro(r.error ?? 'Não foi possível salvar.'); return }
@@ -370,6 +383,7 @@ export function FluxoEditor({ fluxoId, inicial }: { fluxoId: string | null; inic
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
         <VariaveisDaAutomacao.Provider value={respostasGuardadas(raiz)}>
+        <NumeroDaAutomacao.Provider value={conexaoId}>
         <form onSubmit={avancar} className="min-w-0 space-y-5">
           {passo === 0 && (
             <>
@@ -379,6 +393,13 @@ export function FluxoEditor({ fluxoId, inicial }: { fluxoId: string | null; inic
                   <input id="auto-nome" value={nome} onChange={e => setNome(e.target.value)} required maxLength={80} placeholder="Atendimento de novos clientes" className={INPUT} />
                   <p className={AJUDA}>Só para você reconhecer na lista.</p>
                 </div>
+                {numeros.length > 1 && (
+                  <NumeroEscolha id="auto-numero" numeros={numeros} valor={numero} onChange={setNumero} permitirTodos
+                    rotulo="Responde no WhatsApp"
+                    ajuda={numero === TODOS_OS_NUMEROS
+                      ? 'Responde em qualquer número da conta, cada conversa no número em que a pessoa escreveu. As etiquetas abaixo são as do número principal.'
+                      : 'Só responde quem escrever para este número.'} />
+                )}
               </section>
               <section className="space-y-4 rounded-2xl border border-border bg-card p-4 md:p-5">
                 <div>
@@ -542,6 +563,7 @@ export function FluxoEditor({ fluxoId, inicial }: { fluxoId: string | null; inic
             </button>
           </div>
         </form>
+        </NumeroDaAutomacao.Provider>
         </VariaveisDaAutomacao.Provider>
 
         {/* Simulador: ao lado no computador, em painel no celular */}

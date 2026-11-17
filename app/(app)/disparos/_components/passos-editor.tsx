@@ -180,11 +180,13 @@ function CampoMidia({ passo, onChange, extras }: {
   )
 }
 
-export function PassosEditor({ passos, onChange, variaveis = [] }: {
+export function PassosEditor({ passos, onChange, variaveis = [], conexaoId = null }: {
   passos: PassoEditavel[]
   onChange: (p: PassoEditavel[]) => void
   /** Respostas guardadas (chatbot) que também viram botão de inserir. */
   variaveis?: string[]
+  /** WhatsApp de onde vêm as etiquetas das ações (cada número tem as suas). null = o principal. */
+  conexaoId?: string | null
 }) {
   const atualizar = (i: number, patch: Partial<PassoEditavel>) =>
     onChange(passos.map((p, j) => (j === i ? ({ ...p, ...patch } as PassoEditavel) : p)))
@@ -195,7 +197,7 @@ export function PassosEditor({ passos, onChange, variaveis = [] }: {
   }
   const mensagens = passos.filter(p => p.tipo !== 'acao').length
   const acoes = passos.length - mensagens
-  const { etiquetas, erro: erroEtiquetas } = useEtiquetas(passos.some(p => p.tipo === 'acao' && (p.acao.tipo === 'etiqueta_por' || p.acao.tipo === 'etiqueta_tirar')))
+  const { etiquetas, erro: erroEtiquetas } = useEtiquetas(passos.some(p => p.tipo === 'acao' && (p.acao.tipo === 'etiqueta_por' || p.acao.tipo === 'etiqueta_tirar')), conexaoId)
   // Numeração só das mensagens (a ação não é mensagem): "Mensagem 1", "Ação", "Mensagem 2"…
   let n = 0
   const numeros = passos.map(p => (p.tipo === 'acao' ? 0 : ++n))

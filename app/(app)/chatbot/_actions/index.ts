@@ -13,6 +13,7 @@ import { schemaEtapas } from '@/lib/chatbot/fluxo'
 import { urlDoWebhook } from '@/lib/chatbot/url'
 import { ehMidia, pastaDaConta } from '@/lib/disparo/passos'
 import { normalizarCelular } from '@/lib/disparo/progressivo'
+import { numeroDaConta } from '@/lib/whatsapp/conexoes'
 
 type Result = { error: string | null; id?: string }
 
@@ -33,6 +34,8 @@ const schemaFluxo = z.object({
   avisoNumero:     z.string().max(30),
   boasVindas:      z.boolean().default(false),
   boasVindasClientes: z.boolean().default(false),
+  /** Número em que a automação responde; null = todos os números da conta. */
+  conexaoId:       z.string().uuid('Número de WhatsApp inválido.').nullable().default(null),
 })
 
 export type FluxoEntrada = z.input<typeof schemaFluxo>
@@ -67,6 +70,7 @@ function colunasDoFluxo(input: FluxoEntrada, contaId: string) {
       aviso_numero: aviso,
       boas_vindas: d.boasVindas,
       boas_vindas_clientes: d.boasVindasClientes,
+      conexao_id: d.conexaoId,
     },
   }
 }
@@ -77,6 +81,11 @@ export async function salvarFluxoAction(fluxoId: string | null, input: FluxoEntr
     const { supabase, contaId } = await getConta()
     const r = colunasDoFluxo(input, contaId)
     if ('erro' in r) return { error: r.erro ?? 'Dados inválidos.' }
+    if (r.colunas.conexao_id) {
+      const n = await numeroDaConta(supabase, contaId, r.colunas.conexao_id)
+      if (n && 'erro' in n) return { error: n.erro }
+      if (!n) return { error: 'Número de WhatsApp não encontrado.' }
+    }
 
     if (fluxoId === null) {
       const { data, error } = await supabase.from('bot_fluxos').insert({ conta_id: contaId, ...r.colunas }).select('id').single()
@@ -141,29 +150,31 @@ export async function excluirFluxoAction(fluxoId: string): Promise<Result> {
 }
 
 /**
- * Liga o recebimento de mensagens: cria o segredo da conta (uma vez) e aponta o webhook da
- * instância para o sistema. Token lido com service role DEPOIS de getConta().
+ * Liga o recebimento de mensagens de UM número: cria o segredo do número (uma vez) e aponta o
+ * webhook da instância para o sistema. Token lido com service role DEPOIS de getConta().
  */
-export async function ativarRecebimentoAction(): Promise<Result> {
+export async function ativarRecebimentoAction(conexaoId: string): Promise<Result> {
+  if (!uuid.safeParse(conexaoId).success) return { error: 'Número de WhatsApp inválido.' }
   try {
     const { contaId } = await getConta()
     const admin = createAdminClient()
     const { data: cx, error } = await admin.from('conexoes')
-      .select('uazapi_instance_token, status, webhook_segredo').eq('conta_id', contaId).maybeSingle()
+      .select('nome, uazapi_instance_token, status, webhook_segredo').eq('id', conexaoId).eq('conta_id', contaId).maybeSingle()
     if (error) {
-      console.error('[chatbot] leitura da conexão falhou', { contaId, error })
+      console.error('[chatbot] leitura da conexão falhou', { contaId, conexaoId, error })
       return { error: 'Não foi possível ler a conexão do WhatsApp. Tente de novo.' }
     }
-    if (!cx?.uazapi_instance_token || cx.status !== 'conectado') return { error: 'Conecte o WhatsApp em Conexão WA antes de ligar o robô.' }
+    if (!cx) return { error: 'Número de WhatsApp não encontrado.' }
+    if (!cx.uazapi_instance_token || cx.status !== 'conectado') return { error: `Conecte o WhatsApp "${cx.nome}" em Conexão WA antes de ligar o robô.` }
 
     const segredo = cx.webhook_segredo ?? randomBytes(32).toString('hex')
-    const url = urlDoWebhook(contaId, segredo)
+    const url = urlDoWebhook(contaId, conexaoId, segredo)
     if (!url) {
       console.error('[chatbot] NEXT_PUBLIC_SITE_URL ausente: não dá para montar a URL do webhook', { contaId })
       return { error: 'O endereço do sistema não está configurado. Avise o suporte.' }
     }
     if (!cx.webhook_segredo) {
-      const { error: updErr } = await admin.from('conexoes').update({ webhook_segredo: segredo }).eq('conta_id', contaId)
+      const { error: updErr } = await admin.from('conexoes').update({ webhook_segredo: segredo }).eq('id', conexaoId).eq('conta_id', contaId)
       if (updErr) {
         console.error('[chatbot] gravar segredo do webhook falhou', { contaId, updErr })
         return { error: 'Não foi possível ligar o robô. Tente de novo.' }

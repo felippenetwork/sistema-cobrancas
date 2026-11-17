@@ -175,14 +175,20 @@ export async function forcarEnvioAction(id: string): Promise<{ error?: string }>
   // token). Ler direto da mesma coluna que o cron e a tela /conexao usam
   // elimina essa dependência e mantém "Forçar" sempre consistente com o que
   // o dono vê na tela de conexão.
-  const { data: conexao } = await admin
+  // Cobrança sai pelo número PRINCIPAL da conta (vários números por conta, migration 0046).
+  const { data: conexao, error: conErr } = await admin
     .from('conexoes')
     .select('uazapi_instance_token, status')
     .eq('conta_id', contaId)
+    .eq('principal', true)
     .maybeSingle()
+  if (conErr) {
+    console.error('[forcarEnvio] leitura da conexão falhou', { id, contaId, conErr })
+    return falhar('Não foi possível ler a conexão do WhatsApp. Tente novamente.')
+  }
 
   if (!conexao?.uazapi_instance_token || conexao.status !== 'conectado') {
-    return falhar('WhatsApp desconectado. Reconecte em Conexão WA e tente novamente.')
+    return falhar('WhatsApp principal desconectado. Reconecte em Conexão WA e tente novamente.')
   }
 
   try {

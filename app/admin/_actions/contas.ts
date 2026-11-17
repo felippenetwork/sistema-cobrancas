@@ -143,17 +143,28 @@ export async function editarContaAction(
     const nomeEmpresa = (formData.get('nome_empresa') as string).trim()
     const validade    = (formData.get('validade_plano') as string).trim()
     const limite      = Math.max(1, parseInt(formData.get('limite_clientes') as string) || 100)
+    const limiteWa    = parseInt(formData.get('limite_whatsapps') as string)
 
     if (!nomeEmpresa) return { error: 'Nome da empresa é obrigatório.' }
+    if (!Number.isInteger(limiteWa) || limiteWa < 1 || limiteWa > 20) return { error: 'Números de WhatsApp: de 1 a 20.' }
 
     const admin = createAdminClient()
+
+    // Baixar o limite abaixo do que a conta já usa não desconecta ninguém, só impede adicionar mais.
+    const { count: emUso, error: usoErr } = await admin
+      .from('conexoes').select('id', { count: 'exact', head: true }).eq('conta_id', contaId)
+    if (usoErr) return { error: usoErr.message }
+    if ((emUso ?? 0) > limiteWa) {
+      return { error: `Esta conta já tem ${emUso} números de WhatsApp. Peça para remover em Conexão WA antes de baixar o limite.` }
+    }
 
     const { error } = await admin
       .from('contas')
       .update({
-        nome_empresa:    nomeEmpresa,
-        validade_plano:  validade || null,
-        limite_clientes: limite,
+        nome_empresa:     nomeEmpresa,
+        validade_plano:   validade || null,
+        limite_clientes:  limite,
+        limite_whatsapps: limiteWa,
       })
       .eq('id', contaId)
     if (error) return { error: error.message }
@@ -163,7 +174,7 @@ export async function editarContaAction(
       actor_id:      adminUserId,
       acao:          'editar_conta',
       conta_id_alvo: contaId,
-      detalhe:       { nome_empresa: nomeEmpresa, validade_plano: validade, limite_clientes: limite },
+      detalhe:       { nome_empresa: nomeEmpresa, validade_plano: validade, limite_clientes: limite, limite_whatsapps: limiteWa },
     })
     if (auditErr) console.error('[editarConta] audit_log', auditErr, { contaId })
   } catch (e: unknown) {

@@ -32,7 +32,6 @@ vi.mock('next/server', async importOriginal => ({
   after: mocks.after,
 }))
 vi.mock('@/lib/uazapi', () => ({
-  instName: (contaId: string) => `inst-${contaId}`,
   getAllInstances: mocks.getAllInstances,
   sendText: mocks.sendText,
   sendPresence: mocks.sendPresence,
@@ -55,7 +54,7 @@ const MEIO_DIA_SP = '2026-09-19T15:00:00Z' // 12:00 em São Paulo (UTC-3)
 
 function cenario(notif: Record<string, unknown> = {}, config: Record<string, unknown> = {}) {
   const db = new FakeDb({
-    conexoes: [{ conta_id: CONTA, status: 'conectado', uazapi_instance_token: 'tok' }],
+    conexoes: [{ id: 'cx-1', conta_id: CONTA, principal: true, instancia_nome: `inst-${CONTA}`, status: 'conectado', uazapi_instance_token: 'tok' }],
     configuracoes: [{
       conta_id: CONTA, horario_inicio: '09:00', horario_fim: '20:00',
       intervalo_min_seg: 45, intervalo_max_seg: 45, ...config,
@@ -388,7 +387,7 @@ describe('isolamento entre contas', () => {
 
   it('não usa o token/instância de outra conta', async () => {
     const db = cenario()
-    db.linhas('conexoes').push({ conta_id: 'conta-2', status: 'conectado', uazapi_instance_token: 'tok-2' })
+    db.linhas('conexoes').push({ id: 'cx-2', conta_id: 'conta-2', principal: true, instancia_nome: 'inst-conta-2', status: 'conectado', uazapi_instance_token: 'tok-2' })
     db.linhas('configuracoes').push({ conta_id: 'conta-2', horario_inicio: '09:00', horario_fim: '20:00', intervalo_min_seg: 45, intervalo_max_seg: 45 })
     mocks.getAllInstances.mockResolvedValue([
       { name: `inst-${CONTA}`, status: 'connected', token: 'tok', owner: '5521900000000@s.whatsapp.net' },
@@ -398,5 +397,42 @@ describe('isolamento entre contas', () => {
     // só a notificação da conta 1 existe: deve sair pelo token 'tok', nunca 'tok-2'
     expect(mocks.sendText).toHaveBeenCalledTimes(1)
     expect(mocks.sendText.mock.calls[0][0]).toBe('tok')
+  })
+})
+
+// Vários WhatsApps por conta (migration 0046): decisão do dono — cobrança sai pelo principal.
+describe('vários números na mesma conta', () => {
+  const segundo = { id: 'cx-2', conta_id: CONTA, principal: false, instancia_nome: 'inst-segundo', status: 'conectado', uazapi_instance_token: 'tok-2' }
+  const instancias = () => mocks.getAllInstances.mockResolvedValue([
+    { name: `inst-${CONTA}`, status: 'connected', token: 'tok', owner: '5521900000000@s.whatsapp.net' },
+    { name: 'inst-segundo', status: 'connected', token: 'tok-2', owner: '5521900000002@s.whatsapp.net' },
+  ])
+
+  it('lembrete de cobrança sai pelo principal, uma vez só, mesmo com outro número conectado', async () => {
+    const db = cenario()
+    db.linhas('conexoes').push({ ...segundo })
+    instancias()
+    await rodarCron()
+    expect(mocks.sendText).toHaveBeenCalledTimes(1)
+    expect(mocks.sendText.mock.calls[0][0]).toBe('tok')
+    expect(nota(db).status).toBe('enviado')
+  })
+
+  it('principal desconectado: o lembrete espera na fila (não sai pelo outro número)', async () => {
+    const db = cenario()
+    db.linhas('conexoes')[0].status = 'desconectado'
+    db.linhas('conexoes').push({ ...segundo })
+    mocks.getAllInstances.mockResolvedValue([{ name: 'inst-segundo', status: 'connected', token: 'tok-2', owner: '5521900000002@s.whatsapp.net' }])
+    await rodarCron()
+    expect(mocks.sendText).not.toHaveBeenCalled()
+    expect(nota(db).status).toBe('fila')
+  })
+
+  it('a sincronização casa cada número pelo nome da instância: só o que caiu vira desconectado', async () => {
+    const db = cenario({ status: 'enviado' })
+    db.linhas('conexoes').push({ ...segundo })
+    mocks.getAllInstances.mockResolvedValue([{ name: `inst-${CONTA}`, status: 'connected', token: 'tok', owner: '5521900000000@s.whatsapp.net' }])
+    await rodarCron()
+    expect(db.linhas('conexoes').map(c => [c.id, c.status])).toEqual([['cx-1', 'conectado'], ['cx-2', 'desconectado']])
   })
 })

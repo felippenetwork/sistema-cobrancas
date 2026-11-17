@@ -41,6 +41,7 @@ function cenario(opts: {
     // /conexao usam — não uma checagem ao vivo via API de administração da
     // uazapi (ver nota no código de forcarEnvioAction, achado 2026-09-19).
     conexoes: [{
+      id: 'cx-1', principal: true,
       conta_id: CONTA,
       status:   opts.conexaoStatus ?? 'conectado',
       uazapi_instance_token: opts.semToken ? null : 'tok',

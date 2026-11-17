@@ -11,6 +11,7 @@ import { lerAcoes, schemaAcoes, type Acao } from '@/lib/disparo/acoes'
 import type { LinhaRelatorio } from '@/lib/disparo/relatorio'
 import { extrairContatos, paraLinhas, resumirGrupos, type PreferenciaNome, type ResumoGrupo } from '@/lib/disparo/extracao'
 import { listGroups, listLabels, listSavedContacts, UazapiRateLimitError, type UazapiEtiqueta } from '@/lib/uazapi'
+import { conexaoParaEnvio, numeroDaConta } from '@/lib/whatsapp/conexoes'
 
 type Result = { error: string | null }
 type Supabase = Awaited<ReturnType<typeof getConta>>['supabase']
@@ -28,6 +29,8 @@ export async function criarCampanhaAction(
     const modeloId = (formData.get('modelo_id') as string) || ''
 
     if (!nome) return { error: 'Informe o nome da campanha.' }
+    const numero = await numeroEscolhido(supabase, contaId, (formData.get('conexao_id') as string) || '')
+    if ('erro' in numero) return { error: numero.erro }
     const seq = await sequenciaDoModelo(supabase, contaId, modeloId)
     if ('erro' in seq) return { error: seq.erro }
     const fluxo = await fluxoDaConta(supabase, contaId, (formData.get('fluxo_id') as string) || null)
@@ -38,7 +41,7 @@ export async function criarCampanhaAction(
     const { data, error } = await supabase
       .from('campanhas_wa')
       .insert({
-        conta_id: contaId, nome, modelo_id: modeloId, status: 'rascunho', passos: seq.passos, fluxo_id: fluxo,
+        conta_id: contaId, conexao_id: numero.id, nome, modelo_id: modeloId, status: 'rascunho', passos: seq.passos, fluxo_id: fluxo,
         registrar_enviados:  formData.get('registrar_enviados') === 'on',
         excluir_ja_enviados: formData.get('excluir_ja_enviados') === 'on',
         acoes: acoesDoForm.acoes ?? seq.acoes,
@@ -151,13 +154,25 @@ async function fluxoDaConta(supabase: Supabase, contaId: string, fluxoId: string
   return data ? data.id : { erro: 'Fluxo do chatbot não encontrado.' }
 }
 
-async function whatsappConectado(supabase: Supabase, contaId: string): Promise<boolean> {
-  const { data: conexao } = await supabase
-    .from('conexoes')
-    .select('uazapi_instance_token, status')
-    .eq('conta_id', contaId)
-    .maybeSingle()
-  return !!conexao?.uazapi_instance_token && conexao.status === 'conectado'
+/** Número escolhido para o disparo: obrigatório e desta conta (de outra conta = "não encontrado"). */
+async function numeroEscolhido(supabase: Supabase, contaId: string, conexaoId: string): Promise<{ id: string } | { erro: string }> {
+  if (!conexaoId) return { erro: 'Escolha por qual WhatsApp o disparo vai sair.' }
+  const n = await numeroDaConta(supabase, contaId, conexaoId)
+  if (n && 'erro' in n) return n
+  return n ? { id: n.id } : { erro: 'Número de WhatsApp não encontrado.' }
+}
+
+/** O número do disparo está conectado agora? Devolve a mensagem para a tela quando não está. */
+async function numeroConectado(supabase: Supabase, contaId: string, conexaoId: string | null): Promise<string | null> {
+  if (!conexaoId) return 'Este disparo está sem número de WhatsApp (o número foi removido). Crie o disparo de novo.'
+  const { data, error } = await supabase
+    .from('conexoes').select('nome, status').eq('id', conexaoId).eq('conta_id', contaId).maybeSingle()
+  if (error) {
+    console.error('[disparos] leitura da conexão falhou', { contaId, conexaoId, error })
+    return 'Não foi possível ler a conexão do WhatsApp. Tente de novo.'
+  }
+  if (!data) return 'Número de WhatsApp não encontrado.'
+  return data.status === 'conectado' ? null : `O WhatsApp "${data.nome}" não está conectado. Conecte em Conexão WA.`
 }
 
 /**
@@ -225,7 +240,7 @@ export async function enviarCampanhaAction(campanhaId: string): Promise<{
 
     const { data: campanha } = await supabase
       .from('campanhas_wa')
-      .select('id, status, total_destinatarios, excluir_ja_enviados, passos, modelos_wa(corpo)')
+      .select('id, status, conexao_id, total_destinatarios, excluir_ja_enviados, passos, modelos_wa(corpo)')
       .eq('id', campanhaId)
       .eq('conta_id', contaId)
       .maybeSingle()
@@ -240,9 +255,8 @@ export async function enviarCampanhaAction(campanhaId: string): Promise<{
 
     if (!campanha.total_destinatarios) return { error: 'Nenhum destinatário cadastrado.' }
 
-    if (!(await whatsappConectado(supabase, contaId))) {
-      return { error: 'WhatsApp não está conectado. Verifique a conexão.' }
-    }
+    const semConexao = await numeroConectado(supabase, contaId, campanha.conexao_id)
+    if (semConexao) return { error: semConexao }
 
     if (campanha.excluir_ja_enviados && (await pularJaDisparados(supabase, contaId, campanhaId)) === null) {
       return { error: 'Não foi possível conferir quem já recebeu. Tente de novo.' }
@@ -269,6 +283,8 @@ const hora = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Horário inválido.'
 const schemaProgressivo = z.object({
   nome:        z.string().trim().min(1, 'Informe o nome do disparo.').max(80),
   modeloId:    z.string(),
+  /** Por qual WhatsApp da conta o disparo sai. */
+  conexaoId:   z.string(),
   fluxoId:     z.string().nullable().default(null),
   /** Ações depois do envio; sem a lista, valem as do modelo. */
   acoes:       schemaAcoes.optional(),
@@ -296,18 +312,20 @@ export async function criarProgressivoAction(input: NovoProgressivo): Promise<{ 
     if (contatos.length > 10_000) return { error: 'A lista pode ter no máximo 10.000 números.' }
 
     const { supabase, contaId } = await getConta()
+    const numero = await numeroEscolhido(supabase, contaId, d.conexaoId)
+    if ('erro' in numero) return { error: numero.erro }
     const seq = await sequenciaDoModelo(supabase, contaId, d.modeloId)
     if ('erro' in seq) return { error: seq.erro }
     const fluxo = await fluxoDaConta(supabase, contaId, d.fluxoId)
     if (typeof fluxo === 'object' && fluxo !== null) return { error: fluxo.erro }
-    if (!(await whatsappConectado(supabase, contaId))) {
-      return { error: 'WhatsApp não está conectado. Conecte em Conexão WA antes de iniciar.' }
-    }
+    const semConexao = await numeroConectado(supabase, contaId, numero.id)
+    if (semConexao) return { error: semConexao }
 
     const { data: campanha, error: insErr } = await supabase
       .from('campanhas_wa')
       .insert({
         conta_id: contaId,
+        conexao_id: numero.id,
         nome: d.nome,
         tipo: 'progressivo',
         status: 'rascunho',
@@ -425,18 +443,18 @@ function lerAcoesDoForm(formData: FormData): { acoes: Acao[] | null } | { erro: 
   return r.success ? { acoes: r.data } : { erro: r.error.issues[0]?.message ?? 'Ações depois do envio inválidas.' }
 }
 
-/** Token e número da instância da conta — lidos com service role DEPOIS de getConta(). */
-async function instanciaDaConta(): Promise<{ contaId: string; token: string; numero: string | null } | { erro: string }> {
+/**
+ * Token e número de UM WhatsApp da conta — lidos com service role DEPOIS de getConta().
+ * `conexaoId` null = o número principal (ex.: etiquetas no editor de modelos, que não tem número).
+ */
+async function instanciaDaConta(conexaoId: string | null): Promise<{ contaId: string; token: string; numero: string | null } | { erro: string }> {
   const { contaId } = await getConta()
-  const { data, error } = await createAdminClient()
-    .from('conexoes').select('uazapi_instance_token, status, numero_conectado').eq('conta_id', contaId).maybeSingle()
-  if (error) {
-    console.error('[disparos] leitura da conexão falhou', { contaId, error })
-    return { erro: 'Não foi possível ler a conexão do WhatsApp. Tente de novo.' }
-  }
-  if (!data?.uazapi_instance_token || data.status !== 'conectado') return { erro: 'WhatsApp não está conectado. Conecte em Conexão WA.' }
-  return { contaId, token: data.uazapi_instance_token, numero: data.numero_conectado }
+  const cx = await conexaoParaEnvio(createAdminClient(), contaId, conexaoId)
+  if ('erro' in cx) return cx
+  return { contaId, token: cx.token, numero: cx.numero }
 }
+
+const idOpcional = z.string().uuid().nullable()
 
 function mensagemUazapi(err: unknown, padrao: string): string {
   if (err instanceof UazapiRateLimitError) return 'O WhatsApp está limitando as consultas agora. Aguarde um minuto e tente de novo.'
@@ -444,9 +462,11 @@ function mensagemUazapi(err: unknown, padrao: string): string {
   return padrao
 }
 
-export async function listarEtiquetasAction(): Promise<{ error: string | null; etiquetas?: UazapiEtiqueta[] }> {
+/** Etiquetas do WhatsApp Business de um número (cada número tem as suas). null = o principal. */
+export async function listarEtiquetasAction(conexaoId: string | null = null): Promise<{ error: string | null; etiquetas?: UazapiEtiqueta[] }> {
+  if (!idOpcional.safeParse(conexaoId).success) return { error: 'Número de WhatsApp inválido.' }
   try {
-    const inst = await instanciaDaConta()
+    const inst = await instanciaDaConta(conexaoId)
     if ('erro' in inst) return { error: inst.erro }
     const etiquetas = await listLabels(inst.token)
     return { error: null, etiquetas: etiquetas.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')) }
@@ -456,9 +476,11 @@ export async function listarEtiquetasAction(): Promise<{ error: string | null; e
   }
 }
 
-export async function listarGruposAction(): Promise<{ error: string | null; grupos?: ResumoGrupo[] }> {
+/** Grupos e comunidades em que o número escolhido está. */
+export async function listarGruposAction(conexaoId: string): Promise<{ error: string | null; grupos?: ResumoGrupo[] }> {
+  if (!z.string().uuid().safeParse(conexaoId).success) return { error: 'Escolha de qual WhatsApp extrair.' }
   try {
-    const inst = await instanciaDaConta()
+    const inst = await instanciaDaConta(conexaoId)
     if ('erro' in inst) return { error: inst.erro }
     return { error: null, grupos: resumirGrupos(await listGroups(inst.token)) }
   } catch (e) {
@@ -467,13 +489,15 @@ export async function listarGruposAction(): Promise<{ error: string | null; grup
   }
 }
 
-export async function importarGrupoAction(input: { jid: string; preferencia: PreferenciaNome }): Promise<{
+export async function importarGrupoAction(input: { conexaoId: string; jid: string; preferencia: PreferenciaNome }): Promise<{
   error: string | null; linhas?: string; total?: number; semTelefone?: number; semNome?: number; agendaIndisponivel?: boolean
 }> {
-  const parsed = z.object({ jid: z.string().endsWith('@g.us').max(100), preferencia: z.enum(['whatsapp', 'agenda']) }).safeParse(input)
+  const parsed = z.object({
+    conexaoId: z.string().uuid(), jid: z.string().endsWith('@g.us').max(100), preferencia: z.enum(['whatsapp', 'agenda']),
+  }).safeParse(input)
   if (!parsed.success) return { error: 'Grupo inválido.' }
   try {
-    const inst = await instanciaDaConta()
+    const inst = await instanciaDaConta(parsed.data.conexaoId)
     if ('erro' in inst) return { error: inst.erro }
 
     const grupos = await listGroups(inst.token)

@@ -26,6 +26,10 @@ const SEGREDO = 'a'.repeat(64)
 const TOKEN = 'token-da-instancia'
 const CLIENTE = '5521999990001'
 const DONO = '5521988880000'
+const CX = '33333333-3333-4333-8333-333333333333'
+const CX_2 = '44444444-4444-4444-8444-444444444444'
+const SEGREDO_2 = 'c'.repeat(64)
+const TOKEN_2 = 'token-do-segundo'
 
 const texto = (t: string, seg = 20) => [{ tipo: 'texto' as const, texto: t, variacoes: [], digitacao_seg: seg }]
 const ETAPAS: Etapa[] = [
@@ -42,7 +46,7 @@ let msgSeq = 0
 
 function cenario(extra: { conversas?: Record<string, unknown>[]; fluxo?: Record<string, unknown> } = {}) {
   db = new FakeDb({
-    conexoes: [{ conta_id: CONTA, webhook_segredo: SEGREDO, uazapi_instance_token: TOKEN, numero_conectado: DONO, status: 'conectado' }],
+    conexoes: [{ id: CX, principal: true, conta_id: CONTA, webhook_segredo: SEGREDO, uazapi_instance_token: TOKEN, numero_conectado: DONO, status: 'conectado' }],
     bot_fluxos: [{
       id: 'f1', conta_id: CONTA, nome: 'Vendas', ativo: true, etapas: ETAPAS,
       gatilho_palavras: ['menu'], gatilho_etiquetas: [], excluir_etiquetas: [], palavras_humano: ['humano'],
@@ -54,7 +58,7 @@ function cenario(extra: { conversas?: Record<string, unknown>[]; fluxo?: Record<
     campanha_destinatarios: [],
     campanhas_wa: [],
   })
-  db.unicos = { bot_mensagens: [['conta_id', 'wa_id']], bot_conversas: [['conta_id', 'celular']] }
+  db.unicos = { bot_mensagens: [['conta_id', 'wa_id']], bot_conversas: [['conta_id', 'conexao_id', 'celular']] }
   mocks.db.atual = db.cliente()
 }
 
@@ -92,6 +96,42 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+// Vários WhatsApps por conta (migration 0046): URL com `cx` por número; sem `cx` = o principal.
+describe('vários números na mesma conta', () => {
+  const segundo = { id: CX_2, principal: false, conta_id: CONTA, webhook_segredo: SEGREDO_2, uazapi_instance_token: TOKEN_2, numero_conectado: '5521966660000', status: 'conectado' }
+  const doSegundo = (t: string) => ({ ...payload(t), token: TOKEN_2 })
+
+  it('URL antiga, sem número: vale para o principal (era o único)', async () => {
+    expect((await chamar(payload('menu'))).body.resultado).toBe('iniciar')
+    expect(conversaDe()).toMatchObject({ conexao_id: CX })
+  })
+
+  it('automação presa ao principal não responde no segundo número', async () => {
+    cenario({ fluxo: { conexao_id: CX } })
+    db.linhas('conexoes').push({ ...segundo })
+    expect((await chamar(doSegundo('menu'), `conta=${CONTA}&cx=${CX_2}&s=${SEGREDO_2}`)).body.resultado).toBe('sem_fluxo')
+    expect(mocks.sendText).not.toHaveBeenCalled()
+  })
+
+  it('automação de "todos os números" responde no segundo, pelo token dele, numa conversa só dele', async () => {
+    cenario({ fluxo: { conexao_id: null } })
+    db.linhas('conexoes').push({ ...segundo })
+    expect((await chamar(doSegundo('menu'), `conta=${CONTA}&cx=${CX_2}&s=${SEGREDO_2}`)).body.resultado).toBe('iniciar')
+    expect(mocks.sendText.mock.calls.every(c => c[0] === TOKEN_2)).toBe(true)
+    expect(conversaDe()).toMatchObject({ conexao_id: CX_2 })
+    // A mesma pessoa escrevendo para o principal começa outra conversa, separada.
+    expect((await chamar(payload('menu'))).body.resultado).toBe('iniciar')
+    expect(db.linhas('bot_conversas').map(c => c.conexao_id).sort()).toEqual([CX, CX_2].sort())
+  })
+
+  it('segredo de um número não abre o outro; número de outra conta: 401', async () => {
+    db.linhas('conexoes').push({ ...segundo })
+    expect((await chamar(doSegundo('menu'), `conta=${CONTA}&cx=${CX_2}&s=${SEGREDO}`)).status).toBe(401)
+    expect((await chamar(doSegundo('menu'), `conta=22222222-2222-4222-8222-222222222222&cx=${CX_2}&s=${SEGREDO_2}`)).status).toBe(401)
+    expect((await chamar(payload('menu'), `conta=${CONTA}&cx=nao-e-uuid&s=${SEGREDO}`)).status).toBe(401)
+  })
 })
 
 describe('leitura do payload', () => {
@@ -172,7 +212,7 @@ describe('conversa com o robô', () => {
   })
 
   it('mensagem que chega enquanto o robô ainda digita fica no histórico, sem resposta dupla', async () => {
-    cenario({ conversas: [{ id: 'c1', conta_id: CONTA, celular: CLIENTE, nome: 'Maria', status: 'ativa', fluxo_id: 'f1', etapa_id: 'boas', variaveis: {}, nao_entendi: 0, versao: 3, ocupado_ate: '2026-10-26T15:02:00Z', atualizado_em: '2026-10-26T14:59:00Z', iniciado_em: '2026-10-26T14:59:00Z' }] })
+    cenario({ conversas: [{ id: 'c1', conta_id: CONTA, conexao_id: CX, celular: CLIENTE, nome: 'Maria', status: 'ativa', fluxo_id: 'f1', etapa_id: 'boas', variaveis: {}, nao_entendi: 0, versao: 3, ocupado_ate: '2026-10-26T15:02:00Z', atualizado_em: '2026-10-26T14:59:00Z', iniciado_em: '2026-10-26T14:59:00Z' }] })
     const r = await chamar(payload('1'))
     expect(r.body.resultado).toBe('ocupado')
     expect(mocks.sendText).not.toHaveBeenCalled()
@@ -219,13 +259,13 @@ describe('conversa com o robô', () => {
   })
 
   it('resposta a disparo ligado ao fluxo inicia; disparo antigo (antes da última conversa) não', async () => {
-    db.linhas('campanhas_wa').push({ id: 'camp1', conta_id: CONTA, fluxo_id: 'f1' })
+    db.linhas('campanhas_wa').push({ id: 'camp1', conta_id: CONTA, conexao_id: CX, fluxo_id: 'f1' })
     db.linhas('campanha_destinatarios').push({ id: 'd1', conta_id: CONTA, campanha_id: 'camp1', celular: CLIENTE, status: 'enviado', enviado_em: '2026-10-26T12:00:00Z' })
     expect((await chamar(payload('oi, tudo bem?'))).body.resultado).toBe('iniciar')
 
     // Já passou pelo fluxo depois do disparo: um "obrigado" não recomeça.
-    cenario({ conversas: [{ id: 'c1', conta_id: CONTA, celular: CLIENTE, nome: 'Maria', status: 'encerrada', fluxo_id: 'f1', etapa_id: null, variaveis: {}, nao_entendi: 0, versao: 1, ocupado_ate: null, atualizado_em: '2026-10-26T13:00:00Z', iniciado_em: '2026-10-26T12:30:00Z' }] })
-    db.linhas('campanhas_wa').push({ id: 'camp1', conta_id: CONTA, fluxo_id: 'f1' })
+    cenario({ conversas: [{ id: 'c1', conta_id: CONTA, conexao_id: CX, celular: CLIENTE, nome: 'Maria', status: 'encerrada', fluxo_id: 'f1', etapa_id: null, variaveis: {}, nao_entendi: 0, versao: 1, ocupado_ate: null, atualizado_em: '2026-10-26T13:00:00Z', iniciado_em: '2026-10-26T12:30:00Z' }] })
+    db.linhas('campanhas_wa').push({ id: 'camp1', conta_id: CONTA, conexao_id: CX, fluxo_id: 'f1' })
     db.linhas('campanha_destinatarios').push({ id: 'd1', conta_id: CONTA, campanha_id: 'camp1', celular: CLIENTE, status: 'enviado', enviado_em: '2026-10-26T12:00:00Z' })
     expect((await chamar(payload('obrigado'))).body.resultado).toBe('ignorada')
   })

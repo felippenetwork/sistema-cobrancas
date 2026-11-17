@@ -8,6 +8,8 @@ import { contatosDeVcf, linhasDeTabela, tabelaDeCsv, type ResultadoArquivo } fro
 import { ImportarGrupo } from './importar-grupo'
 import { ModeloEscolha, type ModeloDisparo } from './modelo-escolha'
 import { FluxoEscolha, type FluxoDisparo } from './fluxo-escolha'
+import { NumeroEscolha, numeroPadrao } from '../../_components/numero-escolha'
+import type { NumeroWhatsApp } from '@/lib/whatsapp/conexoes'
 
 const INPUT = 'w-full rounded-xl border border-border bg-input px-3 py-2.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20'
 const LABEL = 'mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground'
@@ -37,13 +39,15 @@ function Interruptor({ id, checked, onChange, titulo, descricao }: {
   )
 }
 
-export function ProgressivoForm({ modelos, fluxos, onConcluido, onVoltar }: {
+export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVoltar }: {
   modelos: ModeloDisparo[]
   fluxos: FluxoDisparo[]
+  numeros: NumeroWhatsApp[]
   onConcluido: (pulados: number) => void
   onVoltar: () => void
 }) {
   const [nome, setNome]               = useState('')
+  const [conexaoId, setConexaoId]     = useState(() => numeroPadrao(numeros))
   const [modeloId, setModeloId]       = useState(modelos.length === 1 ? modelos[0].id : '')
   const [fluxoId, setFluxoId]         = useState('')
   const [lista, setLista]             = useState('')
@@ -114,9 +118,10 @@ export function ProgressivoForm({ modelos, fluxos, onConcluido, onVoltar }: {
     e.preventDefault()
     setErro(null)
     if (!modeloId) { setErro('Escolha o modelo com as mensagens do disparo.'); return }
+    if (!conexaoId) { setErro('Escolha por qual WhatsApp o disparo vai sair.'); return }
     setSalvando(true)
     const r = await criarProgressivoAction({
-      nome, modeloId, fluxoId: fluxoId || null, lista, janelaInicio, janelaFim, inicio, maximo,
+      nome, modeloId, conexaoId, fluxoId: fluxoId || null, lista, janelaInicio, janelaFim, inicio, maximo,
       registrarEnviados: registrar, excluirJaEnviados: excluir,
     })
     setSalvando(false)
@@ -131,6 +136,9 @@ export function ProgressivoForm({ modelos, fluxos, onConcluido, onVoltar }: {
         <input id="prog-nome" value={nome} onChange={e => setNome(e.target.value)} required maxLength={80}
           placeholder="Prospecção outubro" className={INPUT} />
       </div>
+
+      <NumeroEscolha id="prog-numero" numeros={numeros} valor={conexaoId} onChange={setConexaoId}
+        rotulo="Sai pelo WhatsApp" ajuda="A importação de grupo abaixo também usa este número." />
 
       {/* Mensagens */}
       <section>
@@ -157,8 +165,11 @@ export function ProgressivoForm({ modelos, fluxos, onConcluido, onVoltar }: {
             )}
           </div>
         </div>
-        {importando && (
+        {importando && conexaoId && (
           <ImportarGrupo
+            key={conexaoId}
+            conexaoId={conexaoId}
+            nomeNumero={numeros.find(n => n.id === conexaoId)?.nome ?? ''}
             onFechar={() => setImportando(false)}
             onImportar={(linhas, resumo) => {
               acrescentarNaLista(linhas, resumo)
@@ -228,7 +239,7 @@ export function ProgressivoForm({ modelos, fluxos, onConcluido, onVoltar }: {
           className="rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent">
           ← Voltar
         </button>
-        <button type="submit" disabled={salvando || contatos.length === 0 || !modeloId}
+        <button type="submit" disabled={salvando || contatos.length === 0 || !modeloId || !conexaoId}
           className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
           {salvando && <Loader2 className="h-4 w-4 animate-spin" />}
           {salvando ? 'Iniciando…' : `Iniciar disparo para ${contatos.length}`}

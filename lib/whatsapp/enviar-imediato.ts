@@ -25,11 +25,14 @@ export async function enviarWhatsAppImediato(
   // Conexão lida ANTES de reivindicar a notificação (reivindicar primeiro e
   // desistir depois deixava a confirmação de pagamento / cobrança manual
   // presa em 'processando' para sempre, já que o cron só lê 'fila').
-  const { data: conexao } = await supabase
+  // Cobrança sai sempre pelo número PRINCIPAL da conta (migration 0046).
+  const { data: conexao, error: conErr } = await supabase
     .from('conexoes')
     .select('uazapi_instance_token, status')
     .eq('conta_id', contaId)
+    .eq('principal', true)
     .maybeSingle()
+  if (conErr) console.error('[enviarWhatsAppImediato] leitura da conexão falhou (fica para o cron)', { notifId, contaId, conErr })
 
   if (conexao?.status !== 'conectado' || !conexao.uazapi_instance_token) return false
 

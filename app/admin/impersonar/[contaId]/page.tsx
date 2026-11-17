@@ -24,7 +24,7 @@ export default async function ImpersonarPage({
     { count: totalClientes },
     { count: cobrancasAtivas },
     { count: parcelasAberto },
-    { data: conexao },
+    { data: conexoes },
   ] = await Promise.all([
     admin.from('clientes').select('*', { count: 'exact', head: true })
       .eq('conta_id', contaId).is('deleted_at', null),
@@ -32,11 +32,14 @@ export default async function ImpersonarPage({
       .eq('conta_id', contaId).eq('status', 'ativa'),
     admin.from('parcelas').select('*', { count: 'exact', head: true })
       .eq('conta_id', contaId).eq('status', 'aberta'),
-    admin.from('conexoes').select('status, numero_conectado, device_name')
-      .eq('conta_id', contaId).maybeSingle(),
+    admin.from('conexoes').select('id, nome, principal, status, numero_conectado')
+      .eq('conta_id', contaId).order('created_at', { ascending: true }),
   ])
 
-  const waConectado = conexao?.status === 'conectado'
+  // Vários números por conta (migration 0046): o card resume todos; o principal é o das cobranças.
+  const numeros = conexoes ?? []
+  const conectados = numeros.filter(n => n.status === 'conectado').length
+  const waConectado = numeros.some(n => n.principal && n.status === 'conectado')
 
   return (
     <div className="p-8">
@@ -72,13 +75,16 @@ export default async function ImpersonarPage({
             <span className="text-xs uppercase tracking-wide">WhatsApp</span>
           </div>
           <p className={`mt-2 text-sm font-semibold ${waConectado ? 'text-success' : 'text-destructive'}`}>
-            {waConectado ? 'Conectado' : 'Desconectado'}
+            {waConectado ? 'Principal conectado' : 'Principal desconectado'}
           </p>
-          {waConectado && conexao?.numero_conectado && (
-            <p className="monetary mt-0.5 text-xs text-muted-foreground">
-              {conexao.numero_conectado}
+          <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+            {conectados} de {numeros.length} número{numeros.length === 1 ? '' : 's'} conectado{conectados === 1 ? '' : 's'}
+          </p>
+          {numeros.map(n => (
+            <p key={n.id} className="monetary mt-0.5 truncate text-xs text-muted-foreground">
+              {n.nome}{n.principal ? ' (principal)' : ''}: {n.status === 'conectado' ? n.numero_conectado ?? 'conectado' : 'desconectado'}
             </p>
-          )}
+          ))}
         </div>
       </div>
 

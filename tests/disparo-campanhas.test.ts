@@ -26,6 +26,7 @@ import { processarCampanhas } from '@/lib/disparo/campanhas'
 
 const CONTA = 'conta-1'
 const CAMP = 'camp-1'
+const NUMERO = 'numero-1'
 
 function cenario(opts: {
   campanha?: Record<string, unknown>
@@ -39,7 +40,7 @@ function cenario(opts: {
   }))
   return new FakeDb({
     campanhas_wa: [{
-      id: CAMP, conta_id: CONTA, tipo: 'progressivo', status: 'enviando', iniciado_em: '2026-10-01T00:00:00Z',
+      id: CAMP, conta_id: CONTA, conexao_id: NUMERO, tipo: 'progressivo', status: 'enviando', iniciado_em: '2026-10-01T00:00:00Z',
       mensagem: 'Oi {{nome}}!', variacoes: ['Olá {{nome}}!'], janela_inicio: '09:00:00', janela_fim: '18:00:00',
       prog_inicio: 1, prog_maximo: 3, prog_dia: 0, prog_planejado_em: null,
       registrar_enviados: false, excluir_ja_enviados: false, modelos_wa: null,
@@ -53,7 +54,7 @@ function cenario(opts: {
 
 /** Roda o motor avançando o relógio falso (a digitação de 20s é um sleep). */
 async function rodar(db: FakeDb, budgetMs = 270_000) {
-  const p = processarCampanhas(db.cliente() as any, CONTA, 'tok', undefined, Date.now(), budgetMs)
+  const p = processarCampanhas(db.cliente() as any, CONTA, NUMERO, 'tok', undefined, Date.now(), budgetMs)
   await vi.advanceTimersByTimeAsync(300_000)
   return p
 }
@@ -79,6 +80,13 @@ afterEach(() => {
 })
 
 describe('planejamento do dia', () => {
+  it('vários WhatsApps: disparo de outro número não é tocado por esta fila', async () => {
+    const db = cenario({ campanha: { conexao_id: 'outro-numero' } })
+    await rodar(db)
+    expect(agendados(db)).toHaveLength(0)
+    expect(campanha(db)).toMatchObject({ prog_dia: 0, prog_planejado_em: null })
+  })
+
   it('no dia 1 sorteia 1 horário dentro da janela de hoje', async () => {
     const db = cenario()
     await rodar(db)
@@ -118,7 +126,7 @@ describe('planejamento do dia', () => {
         return q
       },
     }
-    const p = processarCampanhas(comOutraExecucao, CONTA, 'tok', undefined, Date.now(), 270_000)
+    const p = processarCampanhas(comOutraExecucao, CONTA, NUMERO, 'tok', undefined, Date.now(), 270_000)
     await vi.advanceTimersByTimeAsync(300_000)
     await p
     expect(campanha(db).prog_dia).toBe(1)
@@ -129,8 +137,8 @@ describe('planejamento do dia', () => {
     const db = cenario()
     const cli = db.cliente() as any
     const p = Promise.all([
-      processarCampanhas(cli, CONTA, 'tok', undefined, Date.now(), 270_000),
-      processarCampanhas(cli, CONTA, 'tok', undefined, Date.now(), 270_000),
+      processarCampanhas(cli, CONTA, NUMERO, 'tok', undefined, Date.now(), 270_000),
+      processarCampanhas(cli, CONTA, NUMERO, 'tok', undefined, Date.now(), 270_000),
     ])
     await vi.advanceTimersByTimeAsync(300_000)
     await p
@@ -207,8 +215,8 @@ describe('envio no horário sorteado', () => {
     vi.setSystemTime(new Date(new Date(agendados(db)[0].agendado_para).getTime() + 1_000))
     const cli = db.cliente() as any
     const p = Promise.all([
-      processarCampanhas(cli, CONTA, 'tok', undefined, Date.now(), 270_000),
-      processarCampanhas(cli, CONTA, 'tok', undefined, Date.now(), 270_000),
+      processarCampanhas(cli, CONTA, NUMERO, 'tok', undefined, Date.now(), 270_000),
+      processarCampanhas(cli, CONTA, NUMERO, 'tok', undefined, Date.now(), 270_000),
     ])
     await vi.advanceTimersByTimeAsync(300_000)
     await p
@@ -387,7 +395,7 @@ describe('sequência de mensagens (caixinhas)', () => {
 
   it('não começa um contato cuja sequência não cabe no tempo que resta da execução', async () => {
     const db = comPassos()
-    const p = processarCampanhas(db.cliente() as any, CONTA, 'tok', undefined, Date.now(), 20_000) // 20s de orçamento
+    const p = processarCampanhas(db.cliente() as any, CONTA, NUMERO, 'tok', undefined, Date.now(), 20_000) // 20s de orçamento
     await vi.advanceTimersByTimeAsync(300_000)
     await p
     expect(mocks.sendText).not.toHaveBeenCalled()

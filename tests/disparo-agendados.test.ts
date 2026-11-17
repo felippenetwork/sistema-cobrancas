@@ -17,20 +17,21 @@ vi.mock('@/lib/uazapi', () => ({ ...mocks }))
 import { processarAgendados } from '@/lib/disparo/agendados'
 
 const CONTA = 'conta-1'
+const NUMERO = 'numero-1'
 const AGORA = new Date('2026-10-29T21:00:00Z') // 18:00 em SP
 
 const texto = (t: string, digitacao_seg = 5) => ({ tipo: 'texto', texto: t, variacoes: [], digitacao_seg })
 
 function agendado(id: string, extra: Record<string, unknown> = {}) {
   return {
-    id, conta_id: CONTA, celular: '5521999990001', nome: 'Maria', status: 'pendente',
+    id, conta_id: CONTA, conexao_id: NUMERO, celular: '5521999990001', nome: 'Maria', status: 'pendente',
     agendado_para: AGORA.toISOString(), passos: [texto('{{periododia}}, {{nome}}! Lembrete do horário.')],
     erro: null, aviso: null, enviado_em: null, ...extra,
   }
 }
 
 async function rodar(db: FakeDb, budgetMs = 270_000) {
-  const p = processarAgendados(db.cliente() as any, CONTA, 'tok', undefined, Date.now(), budgetMs)
+  const p = processarAgendados(db.cliente() as any, CONTA, NUMERO, 'tok', undefined, Date.now(), budgetMs)
   await vi.advanceTimersByTimeAsync(600_000)
   return p
 }
@@ -51,6 +52,14 @@ afterEach(() => {
 })
 
 describe('envio agendado', () => {
+  it('vários WhatsApps: só sai o agendado deste número (o de outro número fica para a fila dele)', async () => {
+    const db = new FakeDb({ envios_agendados: [agendado('a1', { conexao_id: 'outro-numero' }), agendado('a2')] })
+    await rodar(db)
+    expect(linha(db, 'a1').status).toBe('pendente')
+    expect(linha(db, 'a2').status).toBe('enviado')
+    expect(mocks.sendText).toHaveBeenCalledTimes(1)
+  })
+
   it('na hora marcada envia com o nome e o período do dia e marca como enviado', async () => {
     const db = new FakeDb({ envios_agendados: [agendado('a1')] })
     const r = await rodar(db)
@@ -149,8 +158,8 @@ describe('envio agendado', () => {
 
   it('duas execuções ao mesmo tempo enviam uma vez só', async () => {
     const db = new FakeDb({ envios_agendados: [agendado('a1')] })
-    const p1 = processarAgendados(db.cliente() as any, CONTA, 'tok', undefined, Date.now(), 270_000)
-    const p2 = processarAgendados(db.cliente() as any, CONTA, 'tok', undefined, Date.now(), 270_000)
+    const p1 = processarAgendados(db.cliente() as any, CONTA, NUMERO, 'tok', undefined, Date.now(), 270_000)
+    const p2 = processarAgendados(db.cliente() as any, CONTA, NUMERO, 'tok', undefined, Date.now(), 270_000)
     await vi.advanceTimersByTimeAsync(600_000)
     const [r1, r2] = await Promise.all([p1, p2])
     expect(r1.enviados + r2.enviados).toBe(1)

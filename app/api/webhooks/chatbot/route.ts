@@ -1,9 +1,11 @@
 // Webhook de mensagens recebidas da uazapi — existe só para o chatbot (/chatbot); não há tela de
-// conversas. URL registrada por conta em /chatbot ("Ativar robô") e ao conectar o WhatsApp:
-//   /api/webhooks/chatbot?conta=<conta_id>&s=<conexoes.webhook_segredo>
+// conversas. URL registrada por número em /chatbot ("Ligar recebimento") e ao conectar o número:
+//   /api/webhooks/chatbot?conta=<conta_id>&cx=<conexoes.id>&s=<conexoes.webhook_segredo>
+// URL antiga, sem `cx` (registrada antes de existir mais de um número por conta), vale para o
+// número principal da conta — era o único número que existia.
 //
-// Segurança: o segredo é POR CONTA (um vazado não abre as outras) e comparado em tempo
-// constante; quando a uazapi manda o token da instância, ele tem de ser o da conta. Sem isso, 401.
+// Segurança: o segredo é POR NÚMERO (um vazado não abre os outros) e comparado em tempo
+// constante; quando a uazapi manda o token da instância, ele tem de ser o desse número. Sem isso, 401.
 // O robô "digita" por segundos antes de responder — a resposta HTTP sai na hora e o
 // processamento continua em segundo plano (after(), até maxDuration), como no cron.
 import { timingSafeEqual } from 'node:crypto'
@@ -26,17 +28,22 @@ function mesmoSegredo(a: string, b: string): boolean {
 export async function POST(req: NextRequest) {
   const inicio = Date.now()
   const contaId = req.nextUrl.searchParams.get('conta') ?? ''
+  const conexaoId = req.nextUrl.searchParams.get('cx')
   const segredo = req.nextUrl.searchParams.get('s') ?? ''
-  if (!z.string().uuid().safeParse(contaId).success || !segredo) return NextResponse.json({ ok: false }, { status: 401 })
+  const uuid = z.string().uuid()
+  if (!uuid.safeParse(contaId).success || !segredo || (conexaoId !== null && !uuid.safeParse(conexaoId).success)) {
+    return NextResponse.json({ ok: false }, { status: 401 })
+  }
 
   const supabase = createAdminClient()
-  const { data: conexao, error } = await supabase
+  let q = supabase
     .from('conexoes')
-    .select('webhook_segredo, uazapi_instance_token, numero_conectado')
+    .select('id, principal, webhook_segredo, uazapi_instance_token, numero_conectado')
     .eq('conta_id', contaId)
-    .maybeSingle()
+  q = conexaoId ? q.eq('id', conexaoId) : q.eq('principal', true)
+  const { data: conexao, error } = await q.maybeSingle()
   if (error) {
-    console.error('[webhook/chatbot] leitura da conexão falhou', { contaId, error })
+    console.error('[webhook/chatbot] leitura da conexão falhou', { contaId, conexaoId, error })
     return NextResponse.json({ ok: false }, { status: 500 })
   }
   if (!conexao?.webhook_segredo || !conexao.uazapi_instance_token || !mesmoSegredo(segredo, conexao.webhook_segredo)) {
@@ -49,11 +56,11 @@ export async function POST(req: NextRequest) {
   const msg = lerMensagemWebhook(payload)
   if (!msg) return NextResponse.json({ ok: true })
   if (msg.token && !mesmoSegredo(msg.token, conexao.uazapi_instance_token)) {
-    console.warn('[webhook/chatbot] token da instância não confere com a conta', { contaId })
+    console.warn('[webhook/chatbot] token da instância não confere com o número', { contaId, conexaoId: conexao.id })
     return NextResponse.json({ ok: false }, { status: 401 })
   }
 
-  const conta = { contaId, token: conexao.uazapi_instance_token, numeroConectado: conexao.numero_conectado }
+  const conta = { contaId, conexaoId: conexao.id, token: conexao.uazapi_instance_token, numeroConectado: conexao.numero_conectado }
   const processar = () => processarMensagem(supabase, conta, msg, { inicio, budgetMs: BUDGET_MS })
   try {
     after(processar)

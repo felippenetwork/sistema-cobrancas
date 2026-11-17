@@ -13,6 +13,8 @@ import { RelatorioPainel } from './relatorio-painel'
 import { acoesLegadas, descreverAcao, lerAcoes } from '@/lib/disparo/acoes'
 import { ModeloEscolha, type ModeloDisparo as Modelo } from './modelo-escolha'
 import { FluxoEscolha, type FluxoDisparo } from './fluxo-escolha'
+import { NumeroEscolha, numeroPadrao } from '../../_components/numero-escolha'
+import type { NumeroWhatsApp } from '@/lib/whatsapp/conexoes'
 
 type Cliente = { id: string; nome: string | null; sobrenome: string | null; celular: string }
 
@@ -41,6 +43,7 @@ type Campanha = {
   etiqueta_adicionar_nome: string | null
   etiqueta_remover_nome: string | null
   acoes: unknown
+  conexao_id: string | null
   modelos_wa: { nome: string; status: string } | null
 }
 
@@ -87,13 +90,16 @@ function ModalNovaCampanha({
   modelos,
   clientes,
   fluxos,
+  numeros,
   onFechar,
 }: {
   modelos: Modelo[]
   clientes: Cliente[]
   fluxos: FluxoDisparo[]
+  numeros: NumeroWhatsApp[]
   onFechar: () => void
 }) {
+  const [conexaoId, setConexaoId]       = useState(() => numeroPadrao(numeros))
   const [step, setStep]                 = useState<'tipo' | 1 | 2 | 'progressivo'>('tipo')
   const [campanhaId, setCampanhaId]     = useState<string | null>(null)
   const [criandoErr, setCriandoErr]     = useState<string | null>(null)
@@ -213,6 +219,7 @@ function ModalNovaCampanha({
           <ProgressivoForm
             modelos={modelos}
             fluxos={fluxos}
+            numeros={numeros}
             onVoltar={() => setStep('tipo')}
             onConcluido={n => { setPulados(n); setEnviada(true) }}
           />
@@ -231,6 +238,8 @@ function ModalNovaCampanha({
                 className="w-full rounded-xl border border-border bg-input px-3 py-3 text-sm text-foreground outline-none focus:border-primary"
               />
             </div>
+            <NumeroEscolha id="camp-numero" name="conexao_id" numeros={numeros} valor={conexaoId} onChange={setConexaoId}
+              rotulo="Sai pelo WhatsApp" />
             <div>
               <label htmlFor="camp-modelo" className="mb-1.5 block text-xs font-medium text-muted-foreground">Modelo (as mensagens que cada cliente recebe)</label>
               <ModeloEscolha id="camp-modelo" name="modelo_id" modelos={modelos} valor={modeloId} onChange={setModeloId} />
@@ -255,7 +264,7 @@ function ModalNovaCampanha({
               </button>
               <button
                 type="submit"
-                disabled={criando || !modeloId}
+                disabled={criando || !modeloId || !conexaoId}
                 className="flex-1 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50"
               >
                 {criando ? 'Criando…' : 'Próximo →'}
@@ -390,13 +399,16 @@ export function DisparosClient({
   modelos,
   clientes,
   fluxos,
+  numeros,
 }: {
   agenda: Record<string, { hora: string; enviado: boolean }[]>
   campanhas: Campanha[]
   modelos: Modelo[]
   clientes: Cliente[]
   fluxos: FluxoDisparo[]
+  numeros: NumeroWhatsApp[]
 }) {
+  const nomeDoNumero = (id: string | null) => numeros.find(n => n.id === id)?.nome ?? 'número removido'
   const [modalNovo, setModalNovo] = useState(false)
   const [ocupado, setOcupado]     = useState<string | null>(null)
   const [relatorio, setRelatorio] = useState<{ id: string; nome: string } | null>(null)
@@ -418,6 +430,7 @@ export function DisparosClient({
           modelos={modelos}
           clientes={clientes}
           fluxos={fluxos}
+          numeros={numeros}
           onFechar={() => setModalNovo(false)}
         />
       )}
@@ -486,6 +499,9 @@ export function DisparosClient({
                           </span>
                         )}
                       </div>
+                      {numeros.length > 1 && (
+                        <p className="mt-0.5 text-xs text-muted-foreground">WhatsApp: {nomeDoNumero(c.conexao_id)}</p>
+                      )}
                       {c.tipo === 'progressivo' && (
                         <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{resumoProgressivo(c)}</p>
                       )}

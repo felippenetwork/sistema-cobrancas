@@ -28,9 +28,11 @@ type Agendado = { id: string; celular: string; nome: string | null; passos: unkn
 
 type Resultado = 'enviado' | 'falhou' | 'ocupado' | 'parar'
 
+/** Envios agendados que saem por ESTE número (envios_agendados.conexao_id, migration 0046). */
 export async function processarAgendados(
   supabase: Supabase,
   contaId: string,
+  conexaoId: string,
   token: string,
   cfg: JanelaConta,
   inicioExecucao: number,
@@ -46,12 +48,13 @@ export async function processarAgendados(
       .from('envios_agendados')
       .select('id, celular, nome, passos, agendado_para')
       .eq('conta_id', contaId)
+      .eq('conexao_id', conexaoId)
       .eq('status', 'pendente')
       .lte('agendado_para', new Date().toISOString())
       .order('agendado_para', { ascending: true })
       .limit(1)
     if (error) {
-      console.error(`${log} leitura da fila falhou`, { contaId, error })
+      console.error(`${log} leitura da fila falhou`, { contaId, conexaoId, error })
       return { enviados, pararConta: false }
     }
     const ag = data?.[0] as Agendado | undefined

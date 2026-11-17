@@ -89,9 +89,14 @@ function cabeNoOrcamento(c: Campanha, digitacaoMs: number, inicioExecucao: numbe
 
 // ── Ponto de entrada ──────────────────────────────────────────────────────────
 
+/**
+ * Campanhas em andamento que saem por ESTE número (campanhas_wa.conexao_id, migration 0046).
+ * Cada número é uma fila própria: a "uma normal por vez" vale por número.
+ */
 export async function processarCampanhas(
   supabase: Supabase,
   contaId: string,
+  conexaoId: string,
   token: string,
   cfg: JanelaConta,
   inicioExecucao: number,
@@ -101,11 +106,12 @@ export async function processarCampanhas(
     .from('campanhas_wa')
     .select('id, tipo, mensagem, variacoes, janela_inicio, janela_fim, prog_inicio, prog_maximo, prog_dia, prog_planejado_em, registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar, etiqueta_remover, acoes, modelos_wa(corpo)')
     .eq('conta_id', contaId)
+    .eq('conexao_id', conexaoId)
     .eq('status', 'enviando')
     .order('iniciado_em', { ascending: true })
 
   if (error) {
-    console.error(`${log} leitura das campanhas falhou`, { contaId, error })
+    console.error(`${log} leitura das campanhas falhou`, { contaId, conexaoId, error })
     return 0
   }
   const campanhas = (data ?? []) as unknown as Campanha[]

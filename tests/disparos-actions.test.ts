@@ -10,6 +10,9 @@ const OUTRA = '22222222-2222-2222-2222-222222222222'
 const MODELO = '33333333-3333-4333-8333-333333333333'
 const MODELO_ANTIGO = '44444444-4444-4444-8444-444444444444'
 const MODELO_OUTRA = '55555555-5555-4555-8555-555555555555'
+const NUMERO = '88888888-8888-4888-8888-888888888888'
+const NUMERO_2 = '99999999-9999-4999-8999-999999999999'
+const NUMERO_OUTRA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
@@ -19,7 +22,7 @@ import { criarCampanhaAction, criarProgressivoAction, relatorioCampanhaAction } 
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
-  nome: 'Teste', modeloId: MODELO, lista: 'Maria; 21999990001\n21999990002', janelaInicio: '09:00', janelaFim: '18:00',
+  nome: 'Teste', modeloId: MODELO, conexaoId: NUMERO, lista: 'Maria; 21999990001\n21999990002', janelaInicio: '09:00', janelaFim: '18:00',
   inicio: 1, maximo: 20, registrarEnviados: true, excluirJaEnviados: false,
 }
 const texto = { tipo: 'texto' as const, texto: 'Oi {{nome}}', variacoes: [], digitacao_seg: 20 }
@@ -28,7 +31,11 @@ const imagem = (conta: string) => ({ tipo: 'imagem' as const, caminho: `contas/$
 let db: FakeDb
 beforeEach(() => {
   db = new FakeDb({
-    conexoes: [{ conta_id: CONTA, status: 'conectado', uazapi_instance_token: 'tok' }],
+    conexoes: [
+      { id: NUMERO, conta_id: CONTA, nome: 'Principal', principal: true, status: 'conectado', uazapi_instance_token: 'tok' },
+      { id: NUMERO_2, conta_id: CONTA, nome: 'Comercial', principal: false, status: 'conectado', uazapi_instance_token: 'tok2' },
+      { id: NUMERO_OUTRA, conta_id: OUTRA, nome: 'Da outra', principal: true, status: 'conectado', uazapi_instance_token: 'tok-outra' },
+    ],
     modelos_wa: [
       { id: MODELO, conta_id: CONTA, nome: 'Sequência', corpo: 'Oi {{nome}}', passos: [texto, imagem(CONTA)] },
       { id: MODELO_ANTIGO, conta_id: CONTA, nome: 'Antigo', corpo: 'Texto antigo', passos: null },
@@ -104,6 +111,16 @@ describe('disparo progressivo a partir do modelo', () => {
     expect(db.linhas('campanhas_wa')).toEqual([])
   })
 
+  it('vários WhatsApps: grava o número escolhido; número de outra conta ou desconectado é recusado', async () => {
+    expect((await criarProgressivoAction({ ...base, conexaoId: NUMERO_2 })).error).toBeNull()
+    expect(db.linhas('campanhas_wa')[0].conexao_id).toBe(NUMERO_2)
+    expect((await criarProgressivoAction({ ...base, conexaoId: NUMERO_OUTRA })).error).toBe('Número de WhatsApp não encontrado.')
+    expect((await criarProgressivoAction({ ...base, conexaoId: '' })).error).toMatch(/Escolha por qual WhatsApp/)
+    db.linhas('conexoes')[1].status = 'desconectado'
+    expect((await criarProgressivoAction({ ...base, conexaoId: NUMERO_2 })).error).toMatch(/Comercial" não está conectado/)
+    expect(db.linhas('campanhas_wa')).toHaveLength(1)
+  })
+
   it('com o WhatsApp desconectado não cria o disparo', async () => {
     db.linhas('conexoes')[0].status = 'desconectado'
     const r = await criarProgressivoAction(base)
@@ -121,26 +138,26 @@ describe('disparo normal a partir do modelo', () => {
 
   it('sem a lista "Depois de enviar" no formulário, valem as ações do modelo; a lista do disparo ganha', async () => {
     db.linhas('modelos_wa')[0].acoes = [{ tipo: 'etiqueta_por', id: 'L1', nome: 'Lead' }, { tipo: 'fixar_conversa' }]
-    await criarCampanhaAction({ error: null }, form({ nome: 'A', modelo_id: MODELO }))
+    await criarCampanhaAction({ error: null }, form({ nome: 'A', modelo_id: MODELO, conexao_id: NUMERO }))
     expect(db.linhas('campanhas_wa')[0].acoes).toEqual([{ tipo: 'etiqueta_por', id: 'L1', nome: 'Lead' }, { tipo: 'fixar_conversa' }])
-    await criarCampanhaAction({ error: null }, form({ nome: 'B', modelo_id: MODELO, acoes: JSON.stringify([{ tipo: 'silenciar', horas: 8 }]) }))
+    await criarCampanhaAction({ error: null }, form({ nome: 'B', modelo_id: MODELO, conexao_id: NUMERO, acoes: JSON.stringify([{ tipo: 'silenciar', horas: 8 }]) }))
     expect(db.linhas('campanhas_wa')[1].acoes).toEqual([{ tipo: 'silenciar', horas: 8 }])
   })
 
   it('recusa ação inválida e lista acima do limite', async () => {
-    expect((await criarCampanhaAction({ error: null }, form({ nome: 'C', modelo_id: MODELO, acoes: JSON.stringify([{ tipo: 'silenciar', horas: 3 }]) }))).error).not.toBeNull()
-    expect((await criarCampanhaAction({ error: null }, form({ nome: 'D', modelo_id: MODELO, acoes: JSON.stringify(Array(16).fill({ tipo: 'arquivar' })) }))).error).toMatch(/15/)
-    expect((await criarCampanhaAction({ error: null }, form({ nome: 'E', modelo_id: MODELO, acoes: 'não é json' }))).error).toMatch(/inválidas/)
+    expect((await criarCampanhaAction({ error: null }, form({ nome: 'C', modelo_id: MODELO, conexao_id: NUMERO, acoes: JSON.stringify([{ tipo: 'silenciar', horas: 3 }]) }))).error).not.toBeNull()
+    expect((await criarCampanhaAction({ error: null }, form({ nome: 'D', modelo_id: MODELO, conexao_id: NUMERO, acoes: JSON.stringify(Array(16).fill({ tipo: 'arquivar' })) }))).error).toMatch(/15/)
+    expect((await criarCampanhaAction({ error: null }, form({ nome: 'E', modelo_id: MODELO, conexao_id: NUMERO, acoes: 'não é json' }))).error).toMatch(/inválidas/)
     expect(db.linhas('campanhas_wa')).toEqual([])
   })
   it('copia a sequência do modelo para o disparo', async () => {
-    const r = await criarCampanhaAction({ error: null }, form({ nome: 'Julho', modelo_id: MODELO }))
+    const r = await criarCampanhaAction({ error: null }, form({ nome: 'Julho', modelo_id: MODELO, conexao_id: NUMERO }))
     expect(r.error).toBeNull()
-    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ modelo_id: MODELO, status: 'rascunho', passos: [texto, imagem(CONTA)] })
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ modelo_id: MODELO, conexao_id: NUMERO, status: 'rascunho', passos: [texto, imagem(CONTA)] })
   })
 
   it('recusa modelo de outra conta', async () => {
-    const r = await criarCampanhaAction({ error: null }, form({ nome: 'Julho', modelo_id: MODELO_OUTRA }))
+    const r = await criarCampanhaAction({ error: null }, form({ nome: 'Julho', modelo_id: MODELO_OUTRA, conexao_id: NUMERO }))
     expect(r.error).toBe('Modelo não encontrado.')
     expect(db.linhas('campanhas_wa')).toEqual([])
   })

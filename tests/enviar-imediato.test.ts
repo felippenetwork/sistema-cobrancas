@@ -31,6 +31,7 @@ function cenario(opts: {
 } = {}) {
   const db = new FakeDb({
     conexoes: [{
+      id: 'cx-1', principal: true,
       conta_id: CONTA,
       status:   opts.uazapiConectado === false ? 'desconectado' : 'conectado',
       uazapi_instance_token: opts.uazapiConectado === false ? null : 'uaz-tok',
@@ -68,6 +69,21 @@ describe('enviarWhatsAppImediato', () => {
     expect(mocks.sendText).toHaveBeenCalledWith('uaz-tok', '5521900000001', expect.stringContaining('Maria'))
     const nota = db.linhas('notificacoes_enviadas')[0]
     expect(nota.status).toBe('enviado')
+  })
+
+  it('vários WhatsApps: sai pelo principal; com o principal desconectado fica na fila (não usa outro número)', async () => {
+    const db = cenario()
+    db.linhas('conexoes').push({ id: 'cx-2', principal: false, conta_id: CONTA, status: 'conectado', uazapi_instance_token: 'outro-tok' })
+    expect(await enviar()).toBe(true)
+    expect(mocks.sendText.mock.calls[0][0]).toBe('uaz-tok')
+
+    const db2 = cenario({ uazapiConectado: false })
+    db2.linhas('conexoes').push({ id: 'cx-2', principal: false, conta_id: CONTA, status: 'conectado', uazapi_instance_token: 'outro-tok' })
+    mocks.sendText.mockClear()
+    expect(await enviar()).toBe(false)
+    expect(mocks.sendText).not.toHaveBeenCalled()
+    expect(statusFinal(db2)).toBe('fila')
+    expect(statusFinal(db)).toBe('enviado')
   })
 
   it('vale também para a cobrança manual ("Cobrar agora")', async () => {

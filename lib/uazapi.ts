@@ -29,12 +29,6 @@ export interface UazapiInstanceListItem {
   owner:   string | null
 }
 
-// Nome determinístico da instância uazapi por conta — usado pelo painel (Vercel)
-// e precisa continuar batendo com o que já existe no uazapi (não trocar).
-export function instName(contaId: string): string {
-  return `quita${contaId.replace(/-/g, '').slice(0, 10)}`
-}
-
 // ─── Admin ────────────────────────────────────────────────────────────────────
 
 export async function createInstance(name: string): Promise<CreatedInstance> {

@@ -8,6 +8,8 @@ import { formatarCelular, mascararCelular } from '@/lib/validations/celular'
 import { PassosEditor, midiaSemArquivo, novoPasso, paraEditavel, paraEnvio, type PassoEditavel } from '../../disparos/_components/passos-editor'
 import { acaoIncompleta } from '../../disparos/_components/acoes-editor'
 import { atualizarEnvioAgendadoAction, cancelarAgendamentoAntigoAction, cancelarEnvioAgendadoAction, criarEnvioAgendadoAction } from '../_actions/agendamentos'
+import { NumeroEscolha, numeroPadrao } from '../../_components/numero-escolha'
+import type { NumeroWhatsApp } from '@/lib/whatsapp/conexoes'
 
 export type LinhaAgendamento = {
   id: string
@@ -15,6 +17,8 @@ export type LinhaAgendamento = {
   antigo: boolean
   celular: string
   nome: string | null
+  /** WhatsApp por onde sai (null = número removido). */
+  conexaoId: string | null
   resumo: string
   agendado_para: string
   status: 'pendente' | 'enviado' | 'falhou' | 'cancelado'
@@ -22,7 +26,7 @@ export type LinhaAgendamento = {
   aviso: string | null
   enviado_em: string | null
   /** Pendente da tela nova: dados para abrir o formulário de edição. */
-  edicao: { clienteId: string | null; celular: string; nome: string | null; passos: Passo[] } | null
+  edicao: { clienteId: string | null; celular: string; nome: string | null; passos: Passo[]; conexaoId: string | null } | null
 }
 type Cliente = { id: string; nome: string; celular: string }
 type Modelo = { id: string; nome: string; passos: Passo[] }
@@ -43,7 +47,13 @@ const dataHora = (iso: string) => new Date(iso).toLocaleString('pt-BR', {
 
 const numeroLegivel = (c: string) => (c ? formatarCelular(c) : '—')
 
-export function AgendamentosClient({ linhas, clientes, modelos }: { linhas: LinhaAgendamento[]; clientes: Cliente[]; modelos: Modelo[] }) {
+export function AgendamentosClient({ linhas, clientes, modelos, numeros }: {
+  linhas: LinhaAgendamento[]; clientes: Cliente[]; modelos: Modelo[]; numeros: NumeroWhatsApp[]
+}) {
+  // Com mais de um número, cada linha diz por qual sai.
+  const nomeDoNumero = numeros.length > 1
+    ? (id: string | null) => numeros.find(n => n.id === id)?.nome ?? 'número removido'
+    : null
   // null = fechado; 'novo' = agendar; linha = editar aquele envio.
   const [formulario, setFormulario] = useState<LinhaAgendamento | 'novo' | null>(null)
   const [cancelando, setCancelando] = useState<string | null>(null)
@@ -88,26 +98,27 @@ export function AgendamentosClient({ linhas, clientes, modelos }: { linhas: Linh
         </div>
       ) : (
         <div className="space-y-8">
-          <Secao titulo="Próximos envios" vazio="Nada agendado daqui para frente." linhas={agendados} onCancelar={cancelar} onEditar={setFormulario} cancelando={cancelando} />
-          {historico.length > 0 && <Secao titulo="Já passaram" linhas={historico} onCancelar={cancelar} onEditar={setFormulario} cancelando={cancelando} />}
+          <Secao titulo="Próximos envios" vazio="Nada agendado daqui para frente." linhas={agendados} onCancelar={cancelar} onEditar={setFormulario} cancelando={cancelando} nomeDoNumero={nomeDoNumero} />
+          {historico.length > 0 && <Secao titulo="Já passaram" linhas={historico} onCancelar={cancelar} onEditar={setFormulario} cancelando={cancelando} nomeDoNumero={nomeDoNumero} />}
         </div>
       )}
 
       {formulario && (
-        <FormularioAgendamento key={formulario === 'novo' ? 'novo' : formulario.id} clientes={clientes} modelos={modelos}
+        <FormularioAgendamento key={formulario === 'novo' ? 'novo' : formulario.id} clientes={clientes} modelos={modelos} numeros={numeros}
           inicial={formulario === 'novo' ? null : formulario} onFechar={() => setFormulario(null)} />
       )}
     </div>
   )
 }
 
-function Secao({ titulo, vazio, linhas, onCancelar, onEditar, cancelando }: {
+function Secao({ titulo, vazio, linhas, onCancelar, onEditar, cancelando, nomeDoNumero }: {
   titulo: string
   vazio?: string
   linhas: LinhaAgendamento[]
   onCancelar: (l: LinhaAgendamento) => void
   onEditar: (l: LinhaAgendamento) => void
   cancelando: string | null
+  nomeDoNumero: ((id: string | null) => string) | null
 }) {
   return (
     <section>
@@ -126,7 +137,7 @@ function Secao({ titulo, vazio, linhas, onCancelar, onEditar, cancelando }: {
                     <span className="font-medium">{l.nome ?? 'Sem nome'}</span>
                     <span className="text-muted-foreground tabular-nums"> · {numeroLegivel(l.celular)}</span>
                   </p>
-                  <p className="truncate text-xs text-muted-foreground">{l.resumo || '—'}</p>
+                  <p className="truncate text-xs text-muted-foreground">{nomeDoNumero && `${nomeDoNumero(l.conexaoId)} · `}{l.resumo || '—'}</p>
                   {l.status === 'falhou' && l.erro && <p className="mt-0.5 text-xs text-destructive">{l.erro}</p>}
                   {l.aviso && <p className="mt-0.5 text-xs text-warning">{l.aviso}</p>}
                   {atrasado && <p className="mt-0.5 text-xs text-warning">Ainda não saiu: confira se o WhatsApp está conectado.</p>}
@@ -175,9 +186,10 @@ function horarioDe(iso: string): { data: string; hora: string } {
   }
 }
 
-function FormularioAgendamento({ clientes, modelos, inicial, onFechar }: {
+function FormularioAgendamento({ clientes, modelos, numeros, inicial, onFechar }: {
   clientes: Cliente[]
   modelos: Modelo[]
+  numeros: NumeroWhatsApp[]
   /** Envio pendente sendo editado; null = agendamento novo. */
   inicial: LinhaAgendamento | null
   onFechar: () => void
@@ -191,6 +203,8 @@ function FormularioAgendamento({ clientes, modelos, inicial, onFechar }: {
   const [nome, setNome] = useState(ed && !clienteInicial ? ed.nome ?? '' : '')
   const [celular, setCelular] = useState(ed && !clienteInicial ? mascararCelular(ed.celular) : '')
   const [{ data, hora }, setQuando] = useState(() => (inicial ? horarioDe(inicial.agendado_para) : sugestaoDeHorario()))
+  const [conexaoId, setConexaoId] = useState(() =>
+    ed?.conexaoId && numeros.some(n => n.id === ed.conexaoId) ? ed.conexaoId : numeroPadrao(numeros))
   const [modeloId, setModeloId] = useState('')
   const [passos, setPassos] = useState<PassoEditavel[]>(() => (ed ? paraEditavel(ed.passos) : [novoPasso('texto', 0)]))
   const [salvando, setSalvando] = useState(false)
@@ -216,12 +230,14 @@ function FormularioAgendamento({ clientes, modelos, inicial, onFechar }: {
     e.preventDefault()
     setErro(null)
     if (tipo === 'cliente' && !clienteId) { setErro('Escolha o cliente.'); return }
+    if (!conexaoId) { setErro('Escolha por qual WhatsApp a mensagem vai sair.'); return }
     if (passos.some(midiaSemArquivo)) { setErro('Uma mensagem de mídia ainda está sem arquivo.'); return }
     if (passos.some(p => p.tipo === 'acao' && acaoIncompleta(p.acao))) { setErro('Uma ação está incompleta (escolha a etiqueta ou escreva a nota).'); return }
     setSalvando(true)
     const entrada = {
       destino: tipo === 'cliente' ? { tipo, clienteId } : { tipo, celular, nome },
       passos: paraEnvio(passos),
+      conexaoId,
       data, hora,
     }
     const r = inicial ? await atualizarEnvioAgendadoAction(inicial.id, entrada) : await criarEnvioAgendadoAction(entrada)
@@ -308,6 +324,8 @@ function FormularioAgendamento({ clientes, modelos, inicial, onFechar }: {
             )}
           </section>
 
+          <NumeroEscolha id="ag-numero" numeros={numeros} valor={conexaoId} onChange={setConexaoId} rotulo="Sai pelo WhatsApp" />
+
           <section className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="ag-data" className={LABEL}>Dia</label>
@@ -331,7 +349,7 @@ function FormularioAgendamento({ clientes, modelos, inicial, onFechar }: {
                 </select>
               )}
             </div>
-            <PassosEditor passos={passos} onChange={setPassos} />
+            <PassosEditor passos={passos} onChange={setPassos} conexaoId={conexaoId || null} />
             <p className="mt-2 text-xs text-muted-foreground">
               <code className="rounded bg-muted px-1">{'{{nome}}'}</code> vira o nome da pessoa e <code className="rounded bg-muted px-1">{'{{periododia}}'}</code> vira Bom dia, Boa tarde ou Boa noite pela hora em que a mensagem sai.
               {modelos.length === 0 && <> Para reaproveitar mensagens, crie um <Link href="/wa-templates" className="font-medium text-primary hover:underline">modelo</Link>.</>}

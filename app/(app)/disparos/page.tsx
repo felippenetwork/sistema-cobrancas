@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { passosDoModelo } from '@/lib/disparo/passos'
 import { lerAcoes } from '@/lib/disparo/acoes'
 import { dataSP, instanteSP } from '@/lib/disparo/progressivo'
+import { listarNumeros } from '@/lib/whatsapp/conexoes'
 import { DisparosClient } from './_components/disparos-client'
 
 export const dynamic = 'force-dynamic'
@@ -30,7 +31,7 @@ export default async function DisparosPage() {
         id, nome, status, tipo, total_destinatarios, total_enviados, total_falhas, total_pulados,
         agendado_para, iniciado_em, concluido_em, criado_em,
         janela_inicio, janela_fim, prog_inicio, prog_maximo, prog_dia, prog_planejado_em,
-        registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar_nome, etiqueta_remover_nome, acoes,
+        registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar_nome, etiqueta_remover_nome, acoes, conexao_id,
         modelos_wa(nome, status)
       `)
       .eq('conta_id', contaId)
@@ -54,6 +55,7 @@ export default async function DisparosPage() {
       .eq('conta_id', contaId)
       .order('nome'),
   ])
+  const numeros = await listarNumeros(supabase, contaId)
 
   // Horários de hoje dos progressivos em andamento: o que já saiu e o que está agendado.
   const progressivas = (campanhas ?? []).filter(c => c.tipo === 'progressivo' && ['enviando', 'pausada'].includes(c.status)).map(c => c.id)
@@ -84,6 +86,7 @@ export default async function DisparosPage() {
       })}
       clientes={clientes ?? []}
       fluxos={fluxos ?? []}
+      numeros={numeros}
     />
   )
 }

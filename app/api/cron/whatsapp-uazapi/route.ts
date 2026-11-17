@@ -11,20 +11,25 @@
 // envio por tick"). O que não couber no orçamento desta execução continua no
 // próximo tick, 1 minuto depois.
 //
-// Também sincroniza o status de conexão (conexoes.status) de TODAS as contas
+// Também sincroniza o status de conexão (conexoes.status) de TODOS os números
 // com uma única chamada leve à uazapi — substitui o sincronizarConexoes() do
 // worker antigo, essencial para o badge "WhatsApp desconectado" da Dashboard
 // continuar refletindo a realidade sem ninguém rodando 24/7.
+//
+// Vários números por conta (migration 0046): cada número conectado é uma fila
+// própria, um envio por vez NAQUELE número (números diferentes rodam em
+// paralelo). Lembretes de cobrança saem só pelo número principal da conta;
+// agendamentos e disparos, pelo número escolhido em cada um.
 
 import { NextRequest, NextResponse, after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { resolverVariaveis, resolverVariaveisLeves, VariaveisIndisponiveisError } from '@/lib/whatsapp/resolver-variaveis'
 import { atualizarStatusNotificacao, vereditoLembrete } from '@/lib/whatsapp/status-notificacao'
 import { cronAutorizado } from '@/lib/cron-auth'
+import type { Database } from '@/types/database'
 import { processarCampanhas } from '@/lib/disparo/campanhas'
 import { processarAgendados } from '@/lib/disparo/agendados'
 import {
-  instName,
   getAllInstances,
   sendText,
   sendPresence,
@@ -77,48 +82,47 @@ function dentroDaJanela(horarioInicio = '09:00', horarioFim = '20:00'): boolean 
 // ── Sincronização de status de conexão — todas as contas, 1 chamada à uazapi ──
 
 async function sincronizarConexoes(supabase: Supabase, instances: UazapiInstanceListItem[]) {
-  const { data: conexoes } = await supabase
+  const { data: conexoes, error } = await supabase
     .from('conexoes')
-    .select('conta_id, status, uazapi_instance_token')
-
+    .select('id, conta_id, status, uazapi_instance_token, instancia_nome')
+  if (error) {
+    console.error('[cron/whatsapp-uazapi] leitura das conexões para sincronizar falhou', error)
+    return
+  }
   if (!conexoes?.length) return
 
   const porNome = new Map(instances.map(i => [i.name, i]))
+  const gravar = async (row: { id: string; conta_id: string }, patch: Database['public']['Tables']['conexoes']['Update']) => {
+    const { error: updErr } = await supabase.from('conexoes').update(patch).eq('id', row.id).eq('conta_id', row.conta_id)
+    if (updErr) console.error('[cron/whatsapp-uazapi] sincronizar conexão falhou', { contaId: row.conta_id, conexaoId: row.id, updErr })
+  }
+  const caiu = (): Database['public']['Tables']['conexoes']['Update'] => ({
+    status: 'desconectado', qr_code: null, numero_conectado: null, device_name: null,
+    rate_limitado: false, desconectado_em: new Date().toISOString(),
+  })
 
   for (const row of conexoes) {
-    const inst = porNome.get(instName(row.conta_id as string))
+    const inst = porNome.get(row.instancia_nome)
 
     if (!inst) {
-      if (row.status === 'conectado' || row.status === 'conectando') {
-        await supabase.from('conexoes').update({
-          status: 'desconectado', qr_code: null, numero_conectado: null, device_name: null,
-          rate_limitado: false, desconectado_em: new Date().toISOString(),
-        }).eq('conta_id', row.conta_id as string)
-      }
+      if (row.status === 'conectado' || row.status === 'conectando') await gravar(row, caiu())
       continue
     }
 
     if (inst.status === 'connected') {
       if (row.status !== 'conectado' || row.uazapi_instance_token !== inst.token) {
         const phone = inst.owner ? inst.owner.replace('@s.whatsapp.net', '').replace(/\D/g, '') : null
-        await supabase.from('conexoes').update({
+        await gravar(row, {
           status: 'conectado', qr_code: null, numero_conectado: phone,
           rate_limitado: false, ultima_conexao: new Date().toISOString(),
           uazapi_instance_token: inst.token,
-        }).eq('conta_id', row.conta_id as string)
+        })
       }
     } else if (inst.status === 'connecting' && inst.qrcode) {
-      if (row.status !== 'conectando') {
-        await supabase.from('conexoes')
-          .update({ status: 'conectando', qr_code: inst.qrcode, rate_limitado: false })
-          .eq('conta_id', row.conta_id as string)
-      }
+      if (row.status !== 'conectando') await gravar(row, { status: 'conectando', qr_code: inst.qrcode, rate_limitado: false })
     } else if (row.status === 'conectado') {
       // uazapi não reporta mais conectado, banco ainda acha que sim — a conexão caiu de verdade.
-      await supabase.from('conexoes').update({
-        status: 'desconectado', qr_code: null, numero_conectado: null, device_name: null,
-        rate_limitado: false, desconectado_em: new Date().toISOString(),
-      }).eq('conta_id', row.conta_id as string)
+      await gravar(row, caiu())
     }
   }
 }
@@ -274,25 +278,28 @@ type ContaCfg = {
   intervalo_max_seg?: number | null
 } | undefined
 
-async function processarConta(
+type NumeroElegivel = { contaId: string; conexaoId: string; token: string; principal: boolean; cfg: ContaCfg }
+
+async function processarNumero(
   supabase: Supabase,
-  contaId: string,
-  token: string,
-  cfg: ContaCfg,
+  numero: NumeroElegivel,
   inicioExecucao: number,
   budgetMs: number,
 ): Promise<number> {
+  const { contaId, conexaoId, token, cfg } = numero
   const hInicio = cfg?.horario_inicio ?? '09:00'
   const hFim    = cfg?.horario_fim    ?? '20:00'
   const intMin  = cfg?.intervalo_min_seg ?? 45
   const intMax  = cfg?.intervalo_max_seg ?? 80
 
   // Envios agendados para uma pessoa (/agendamentos) primeiro: têm hora marcada.
-  const agendados = await processarAgendados(supabase, contaId, token, cfg, inicioExecucao, budgetMs)
+  const agendados = await processarAgendados(supabase, contaId, conexaoId, token, cfg, inicioExecucao, budgetMs)
   let enviados = agendados.enviados
   if (agendados.pararConta) return enviados
 
-  while (Date.now() - inicioExecucao < budgetMs) {
+  // Lembretes de cobrança (e "Cobrar agora", confirmação de pagamento, boas-vindas) só pelo
+  // número principal da conta (decisão do dono, 2026-11-17).
+  while (numero.principal && Date.now() - inicioExecucao < budgetMs) {
     const agora = new Date().toISOString()
 
     const { data: pendentes } = await supabase
@@ -340,7 +347,7 @@ async function processarConta(
 
   // Campanhas de /disparos (normal e progressivas) — mesmo orçamento de tempo
   // restante desta execução, não um adicional. Ver lib/disparo/campanhas.ts.
-  enviados += await processarCampanhas(supabase, contaId, token, cfg, inicioExecucao, budgetMs)
+  enviados += await processarCampanhas(supabase, contaId, conexaoId, token, cfg, inicioExecucao, budgetMs)
 
   return enviados
 }
@@ -352,21 +359,22 @@ async function processarConta(
 
 async function processarContas(
   supabase: Supabase,
-  elegiveis: { contaId: string; token: string; cfg: ContaCfg }[],
+  elegiveis: NumeroElegivel[],
   inicioExecucao: number,
-): Promise<{ enviadas: number; contasProcessadas: number }> {
+): Promise<{ enviadas: number; contasProcessadas: number; numerosProcessados: number }> {
+  // Um número com problema nunca trava os outros (nem os da mesma conta).
   const resultados = await Promise.allSettled(
-    elegiveis.map(c => processarConta(supabase, c.contaId, c.token, c.cfg, inicioExecucao, BUDGET_MS)),
+    elegiveis.map(n => processarNumero(supabase, n, inicioExecucao, BUDGET_MS)),
   )
 
   resultados.forEach((r, i) => {
     if (r.status === 'rejected') {
-      console.error('[cron/whatsapp-uazapi] conta falhou', { contaId: elegiveis[i].contaId, motivo: r.reason })
+      console.error('[cron/whatsapp-uazapi] número falhou', { contaId: elegiveis[i].contaId, conexaoId: elegiveis[i].conexaoId, motivo: r.reason })
     }
   })
 
   const enviadas = resultados.reduce((soma, r) => soma + (r.status === 'fulfilled' ? r.value : 0), 0)
-  return { enviadas, contasProcessadas: elegiveis.length }
+  return { enviadas, contasProcessadas: new Set(elegiveis.map(e => e.contaId)).size, numerosProcessados: elegiveis.length }
 }
 
 // ── Handler ───────────────────────────────────────────────────────────────────
@@ -389,16 +397,20 @@ export async function GET(req: NextRequest) {
     // com o que já está gravado no banco desta última vez que funcionou.
   }
 
-  // 2. Contas conectadas via uazapi.
-  const { data: conectadas } = await supabase
+  // 2. Números conectados (vários por conta).
+  const { data: conectadas, error: conErr } = await supabase
     .from('conexoes')
-    .select('conta_id, uazapi_instance_token')
+    .select('id, conta_id, principal, uazapi_instance_token')
     .eq('status', 'conectado')
     .not('uazapi_instance_token', 'is', null)
+  if (conErr) {
+    console.error('[cron/whatsapp-uazapi] leitura dos números conectados falhou', conErr)
+    return NextResponse.json({ ok: false }, { status: 500 })
+  }
 
   if (!conectadas?.length) return NextResponse.json({ ok: true, enviadas: 0 })
 
-  const contaIds = conectadas.map(c => c.conta_id as string)
+  const contaIds = [...new Set(conectadas.map(c => c.conta_id as string))]
   const { data: configs } = await supabase
     .from('configuracoes')
     .select('conta_id, horario_inicio, horario_fim, intervalo_min_seg, intervalo_max_seg')
@@ -406,11 +418,13 @@ export async function GET(req: NextRequest) {
 
   const cfgMap = new Map((configs ?? []).map(c => [c.conta_id as string, c]))
 
-  const elegiveis = conectadas
+  const elegiveis: NumeroElegivel[] = conectadas
     .map(c => ({
-      contaId: c.conta_id as string,
-      token:   c.uazapi_instance_token as string,
-      cfg:     cfgMap.get(c.conta_id as string),
+      contaId:   c.conta_id as string,
+      conexaoId: c.id as string,
+      token:     c.uazapi_instance_token as string,
+      principal: c.principal === true,
+      cfg:       cfgMap.get(c.conta_id as string),
     }))
 
   if (!elegiveis.length) return NextResponse.json({ ok: true, enviadas: 0, contasProcessadas: 0 })

@@ -11,6 +11,7 @@ import { getConta } from '@/lib/conta'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { ehMidia, pastaDaConta, schemaPassos, type Passo } from '@/lib/disparo/passos'
 import { instanteSP, normalizarCelular } from '@/lib/disparo/progressivo'
+import { numeroDaConta } from '@/lib/whatsapp/conexoes'
 
 type Result = { error: string | null; id?: string }
 
@@ -26,6 +27,8 @@ const schemaAgendamento = z.object({
     }),
   ]),
   passos: schemaPassos,
+  /** Por qual WhatsApp da conta a mensagem sai. */
+  conexaoId: z.string().uuid('Escolha por qual WhatsApp a mensagem vai sair.'),
   data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data inválida.'),
   hora: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Horário inválido.'),
 })
@@ -33,7 +36,7 @@ const schemaAgendamento = z.object({
 export type AgendamentoEntrada = z.input<typeof schemaAgendamento>
 
 type Supabase = Awaited<ReturnType<typeof getConta>>['supabase']
-type Colunas = { cliente_id: string | null; celular: string; nome: string | null; passos: Passo[]; agendado_para: string }
+type Colunas = { cliente_id: string | null; conexao_id: string; celular: string; nome: string | null; passos: Passo[]; agendado_para: string }
 
 /** Valida a entrada e monta as colunas do envio (mesma regra para agendar e para editar). */
 async function colunasDoAgendamento(input: AgendamentoEntrada, supabase: Supabase, contaId: string): Promise<Colunas | { erro: string }> {
@@ -52,6 +55,12 @@ async function colunasDoAgendamento(input: AgendamentoEntrada, supabase: Supabas
     return { erro: 'Arquivo de mídia inválido. Envie o arquivo de novo.' }
   }
 
+  // Número de outra conta: "não encontrado". Desconectado agora pode: sai quando reconectar.
+  const numero = await numeroDaConta(supabase, contaId, d.conexaoId)
+  if (numero && 'erro' in numero) return numero
+  if (!numero) return { erro: 'Número de WhatsApp não encontrado.' }
+  const conexao_id = numero.id
+
   if (d.destino.tipo === 'cliente') {
     const { data: cliente, error } = await supabase
       .from('clientes').select('id, nome, celular, deleted_at')
@@ -63,11 +72,11 @@ async function colunasDoAgendamento(input: AgendamentoEntrada, supabase: Supabas
     if (!cliente || cliente.deleted_at) return { erro: 'Cliente não encontrado.' }
     const celular = cliente.celular ? normalizarCelular(cliente.celular) : null
     if (!celular) return { erro: 'Este cliente não tem um celular válido cadastrado. Digite o número.' }
-    return { cliente_id: cliente.id, celular, nome: cliente.nome?.trim() || null, passos, agendado_para: agendadoPara.toISOString() }
+    return { cliente_id: cliente.id, conexao_id, celular, nome: cliente.nome?.trim() || null, passos, agendado_para: agendadoPara.toISOString() }
   }
   const celular = normalizarCelular(d.destino.celular)
   if (!celular) return { erro: 'Número de WhatsApp inválido. Use DDD + número, por exemplo 21 99999-0000.' }
-  return { cliente_id: null, celular, nome: d.destino.nome || null, passos, agendado_para: agendadoPara.toISOString() }
+  return { cliente_id: null, conexao_id, celular, nome: d.destino.nome || null, passos, agendado_para: agendadoPara.toISOString() }
 }
 
 export async function criarEnvioAgendadoAction(input: AgendamentoEntrada): Promise<Result> {

@@ -25,21 +25,23 @@ export function novaAcao(tipo: TipoAcao): Acao {
 /** Ação ainda sem etiqueta escolhida ou nota vazia (a tela não deixa salvar assim). */
 export const acaoIncompleta = (a: Acao) => ((a.tipo === 'etiqueta_por' || a.tipo === 'etiqueta_tirar') && !a.id) || (a.tipo === 'nota' && !a.texto.trim())
 
-/** Etiquetas do WhatsApp Business, buscadas só quando alguma ação precisa delas. */
-export function useEtiquetas(precisa: boolean): { etiquetas: UazapiEtiqueta[] | null; erro: string | null } {
-  const [etiquetas, setEtiquetas] = useState<UazapiEtiqueta[] | null>(null)
-  const [erro, setErro] = useState<string | null>(null)
+/**
+ * Etiquetas do WhatsApp Business de um número (cada número tem as suas), buscadas só quando alguma
+ * ação precisa delas. `conexaoId` null = o número principal (ex.: modelos, que não têm número).
+ */
+export function useEtiquetas(precisa: boolean, conexaoId: string | null = null): { etiquetas: UazapiEtiqueta[] | null; erro: string | null } {
+  const [estado, setEstado] = useState<{ de: string | null; etiquetas: UazapiEtiqueta[] | null; erro: string | null } | null>(null)
+  const atual = estado && estado.de === conexaoId ? estado : null
   useEffect(() => {
-    if (!precisa || etiquetas || erro) return
+    if (!precisa || atual) return
     let vivo = true
-    listarEtiquetasAction().then(r => {
+    listarEtiquetasAction(conexaoId).then(r => {
       if (!vivo) return
-      if (r.error) setErro(r.error)
-      else setEtiquetas(r.etiquetas ?? [])
+      setEstado({ de: conexaoId, etiquetas: r.error ? null : r.etiquetas ?? [], erro: r.error })
     })
     return () => { vivo = false }
-  }, [precisa, etiquetas, erro])
-  return { etiquetas, erro }
+  }, [precisa, atual, conexaoId])
+  return { etiquetas: atual?.etiquetas ?? null, erro: atual?.erro ?? null }
 }
 
 /** O que a ação precisa além do tipo: qual etiqueta, por quanto tempo, o texto da nota. */

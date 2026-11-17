@@ -1,4 +1,4 @@
-// Espelho do schema em supabase/migrations/*, mantido À MÃO (última sincronização: migration 0045).
+// Espelho do schema em supabase/migrations/*, mantido À MÃO (última sincronização: migration 0046).
 // Toda migration que cria/altera tabela ou coluna atualiza este arquivo na MESMA tarefa — tabela ou
 // coluna faltando aqui vira `as any` no código (foi assim que cobrancas_pix e mensagens_rapidas
 // ficaram sem tipo). Para regenerar do banco real (precisa de SUPABASE_ACCESS_TOKEN):
@@ -251,7 +251,10 @@ export type Database = {
           desconectado_em: string | null
           device_name: string | null
           id: string
+          instancia_nome: string
+          nome: string
           numero_conectado: string | null
+          principal: boolean
           qr_code: string | null
           rate_limitado: boolean
           session_ref: string | null
@@ -268,7 +271,10 @@ export type Database = {
           desconectado_em?: string | null
           device_name?: string | null
           id?: string
+          instancia_nome: string
+          nome?: string
           numero_conectado?: string | null
+          principal?: boolean
           qr_code?: string | null
           rate_limitado?: boolean
           session_ref?: string | null
@@ -285,7 +291,10 @@ export type Database = {
           desconectado_em?: string | null
           device_name?: string | null
           id?: string
+          instancia_nome?: string
+          nome?: string
           numero_conectado?: string | null
+          principal?: boolean
           qr_code?: string | null
           rate_limitado?: boolean
           session_ref?: string | null
@@ -295,13 +304,14 @@ export type Database = {
           uazapi_instance_token?: string | null
           webhook_segredo?: string | null
         }
-        Relationships: [{ foreignKeyName: 'conexoes_conta_id_fkey'; columns: ['conta_id']; isOneToOne: true; referencedRelation: 'contas'; referencedColumns: ['id'] }]
+        Relationships: [{ foreignKeyName: 'conexoes_conta_id_fkey'; columns: ['conta_id']; isOneToOne: false; referencedRelation: 'contas'; referencedColumns: ['id'] }]
       }
       contas: {
         Row: {
           created_at: string
           id: string
           limite_clientes: number
+          limite_whatsapps: number
           nome_empresa: string
           owner_user_id: string
           status: ContaStatus
@@ -312,6 +322,7 @@ export type Database = {
           created_at?: string
           id?: string
           limite_clientes?: number
+          limite_whatsapps?: number
           nome_empresa: string
           owner_user_id: string
           status?: ContaStatus
@@ -322,6 +333,7 @@ export type Database = {
           created_at?: string
           id?: string
           limite_clientes?: number
+          limite_whatsapps?: number
           nome_empresa?: string
           owner_user_id?: string
           status?: ContaStatus
@@ -693,6 +705,7 @@ export type Database = {
           etiqueta_remover: string | null
           etiqueta_remover_nome: string | null
           fluxo_id: string | null
+          conexao_id: string | null
           acoes: Json
         }
         Insert: {
@@ -726,6 +739,7 @@ export type Database = {
           etiqueta_remover?: string | null
           etiqueta_remover_nome?: string | null
           fluxo_id?: string | null
+          conexao_id?: string | null
           acoes?: Json
         }
         Update: {
@@ -759,6 +773,7 @@ export type Database = {
           etiqueta_remover?: string | null
           etiqueta_remover_nome?: string | null
           fluxo_id?: string | null
+          conexao_id?: string | null
           acoes?: Json
         }
         Relationships: [
@@ -871,6 +886,7 @@ export type Database = {
           aviso_numero: string | null
           boas_vindas: boolean
           boas_vindas_clientes: boolean
+          conexao_id: string | null
           criado_em: string
           atualizado_em: string
         }
@@ -891,6 +907,7 @@ export type Database = {
           aviso_numero?: string | null
           boas_vindas?: boolean
           boas_vindas_clientes?: boolean
+          conexao_id?: string | null
           criado_em?: string
           atualizado_em?: string
         }
@@ -911,6 +928,7 @@ export type Database = {
           aviso_numero?: string | null
           boas_vindas?: boolean
           boas_vindas_clientes?: boolean
+          conexao_id?: string | null
           criado_em?: string
           atualizado_em?: string
         }
@@ -925,6 +943,7 @@ export type Database = {
           celular: string
           nome: string | null
           fluxo_id: string | null
+          conexao_id: string | null
           etapa_id: string | null
           variaveis: Json
           status: BotConversaStatus
@@ -941,6 +960,7 @@ export type Database = {
           celular: string
           nome?: string | null
           fluxo_id?: string | null
+          conexao_id?: string | null
           etapa_id?: string | null
           variaveis?: Json
           status?: BotConversaStatus
@@ -957,6 +977,7 @@ export type Database = {
           celular?: string
           nome?: string | null
           fluxo_id?: string | null
+          conexao_id?: string | null
           etapa_id?: string | null
           variaveis?: Json
           status?: BotConversaStatus
@@ -1010,6 +1031,7 @@ export type Database = {
           id: string
           conta_id: string
           cliente_id: string | null
+          conexao_id: string | null
           celular: string
           nome: string | null
           passos: Json
@@ -1024,6 +1046,7 @@ export type Database = {
           id?: string
           conta_id: string
           cliente_id?: string | null
+          conexao_id?: string | null
           celular: string
           nome?: string | null
           passos: Json
@@ -1038,6 +1061,7 @@ export type Database = {
           id?: string
           conta_id?: string
           cliente_id?: string | null
+          conexao_id?: string | null
           celular?: string
           nome?: string | null
           passos?: Json
