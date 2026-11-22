@@ -91,7 +91,16 @@ async function sincronizarConexoes(supabase: Supabase, instances: UazapiInstance
   }
   if (!conexoes?.length) return
 
-  const porNome = new Map(instances.map(i => [i.name, i]))
+  // Pode haver duas instâncias com o mesmo nome (uma sessão morta que sobrou ao reconectar).
+  // Vale a conectada; entre iguais, a do token que o banco já usa. Sem isso, a ordem da lista
+  // decidia, e a morta podia derrubar no banco um número conectado de verdade.
+  const porNome = new Map<string, UazapiInstanceListItem[]>()
+  for (const i of instances) porNome.set(i.name, [...(porNome.get(i.name) ?? []), i])
+  const escolher = (nome: string, token: string | null) => {
+    const cands = porNome.get(nome) ?? []
+    const peso = (i: UazapiInstanceListItem) => (i.status === 'connected' ? 2 : 0) + (i.token === token ? 1 : 0)
+    return cands.reduce<UazapiInstanceListItem | undefined>((m, i) => (!m || peso(i) > peso(m) ? i : m), undefined)
+  }
   const gravar = async (row: { id: string; conta_id: string }, patch: Database['public']['Tables']['conexoes']['Update']) => {
     const { error: updErr } = await supabase.from('conexoes').update(patch).eq('id', row.id).eq('conta_id', row.conta_id)
     if (updErr) console.error('[cron/whatsapp-uazapi] sincronizar conexão falhou', { contaId: row.conta_id, conexaoId: row.id, updErr })
@@ -102,7 +111,7 @@ async function sincronizarConexoes(supabase: Supabase, instances: UazapiInstance
   })
 
   for (const row of conexoes) {
-    const inst = porNome.get(row.instancia_nome)
+    const inst = escolher(row.instancia_nome, row.uazapi_instance_token)
 
     if (!inst) {
       if (row.status === 'conectado' || row.status === 'conectando') await gravar(row, caiu())

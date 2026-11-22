@@ -435,4 +435,21 @@ describe('vários números na mesma conta', () => {
     await rodarCron()
     expect(db.linhas('conexoes').map(c => [c.id, c.status])).toEqual([['cx-1', 'conectado'], ['cx-2', 'desconectado']])
   })
+
+  // Visto em produção (2026-11-21): reconectar deixou a sessão morta com o mesmo nome da nova.
+  it('duas instâncias com o mesmo nome: vale a conectada, em qualquer ordem da lista', async () => {
+    for (const ordem of [0, 1]) {
+      const db = cenario()
+      const lista = [
+        { name: `inst-${CONTA}`, status: 'disconnected', token: 'tok-morto', owner: null },
+        { name: `inst-${CONTA}`, status: 'connected', token: 'tok', owner: '5521900000000@s.whatsapp.net' },
+      ]
+      mocks.getAllInstances.mockResolvedValue(ordem ? lista.reverse() : lista)
+      mocks.sendText.mockClear()
+      await rodarCron()
+      expect(db.linhas('conexoes')[0].status).toBe('conectado')
+      expect(db.linhas('conexoes')[0].uazapi_instance_token).toBe('tok')
+      expect(mocks.sendText.mock.calls[0][0]).toBe('tok')
+    }
+  })
 })

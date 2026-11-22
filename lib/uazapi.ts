@@ -55,7 +55,15 @@ export async function deleteInstance(instanceToken: string): Promise<void> {
 
 // Apaga pelo nome determinístico (admintoken) — usado quando ainda não temos o
 // token da instância em mãos (ex: primeira conexão, ou token perdido).
+/**
+ * Apaga TODAS as instâncias com este nome. A uazapi aceita dois com o mesmo nome, e o DELETE por
+ * nome não apagava a antiga na prática (visto em 2026-11-21: reconectar deixou a sessão morta lá,
+ * com o mesmo nome da nova). Por isso lista e apaga uma a uma pelo token; o DELETE por nome fica
+ * como reforço se a listagem falhar.
+ */
 export async function deleteInstanceByName(name: string): Promise<void> {
+  const todas = await getAllInstances().catch(() => [] as UazapiInstanceListItem[])
+  await Promise.all(todas.filter(i => i.name === name && i.token).map(i => deleteInstance(i.token)))
   await fetch(`${UAZAPI_URL}/instance/${name}`, {
     method:  'DELETE',
     headers: { admintoken: ADMIN_TOKEN },
