@@ -8,6 +8,7 @@ import { formatarCelular } from '@/lib/validations/celular'
 import {
   criarCampanhaAction, adicionarDestinatariosAction, enviarCampanhaAction,
   cancelarCampanhaAction, pausarCampanhaAction, retomarCampanhaAction, destinatariosDoRascunhoAction,
+  salvarListaRascunhoAction,
 } from '../_actions'
 import { dataSP, quotaDoDia } from '@/lib/disparo/progressivo'
 import { ProgressivoForm } from './progressivo-form'
@@ -130,6 +131,46 @@ function ModalNovaCampanha({
   const [avulsoCel, setAvulsoCel]       = useState('')
   const [avulsoErr, setAvulsoErr]       = useState<string | null>(null)
   const nomeAvulsoRef                   = useRef<HTMLInputElement>(null)
+  const router                          = useRouter()
+
+  // ── Salvamento automático da lista no rascunho (fechar a janela não perde nada) ──
+  const [salvamento, setSalvamento] = useState<'parado' | 'salvando' | 'salvo' | 'erro'>('parado')
+  const assinatura = (sel: Set<string>, av: { nome: string; celular: string }[]) => JSON.stringify([[...sel], av])
+  const listaAtual  = useRef({ sel: selecionados, av: avulsos })
+  listaAtual.current = { sel: selecionados, av: avulsos }
+  const ultimaSalva = useRef(assinatura(new Set(), []))
+  const filaSalvar  = useRef<Promise<unknown>>(Promise.resolve())
+  const timerSalvar = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  function salvarAgora(): Promise<unknown> {
+    if (timerSalvar.current) { clearTimeout(timerSalvar.current); timerSalvar.current = null }
+    const { sel, av } = listaAtual.current
+    const sig = assinatura(sel, av)
+    if (!campanhaId || sig === ultimaSalva.current) return filaSalvar.current
+    setSalvamento('salvando')
+    // Em fila: dois salvamentos nunca rodam juntos (cada um apaga e grava a lista inteira).
+    filaSalvar.current = filaSalvar.current.then(async () => {
+      const r = await salvarListaRascunhoAction(campanhaId, [...sel], av)
+      if (r.error) { setSalvamento('erro'); return }
+      ultimaSalva.current = sig
+      setSalvamento(assinatura(listaAtual.current.sel, listaAtual.current.av) === sig ? 'salvo' : 'salvando')
+    })
+    return filaSalvar.current
+  }
+
+  useEffect(() => {
+    if (step !== 2 || !campanhaId || carregandoLista || enviada || enviando) return
+    if (assinatura(selecionados, avulsos) === ultimaSalva.current) return
+    timerSalvar.current = setTimeout(() => { void salvarAgora() }, 700)
+    return () => { if (timerSalvar.current) clearTimeout(timerSalvar.current) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selecionados, avulsos, step, campanhaId, carregandoLista, enviada, enviando])
+
+  async function fechar() {
+    if (step === 2 && campanhaId && !enviada) await salvarAgora()
+    if (campanhaId) router.refresh()
+    onFechar()
+  }
 
   // Rascunho com lista já salva: traz de volta quem estava marcado e os contatos sem cadastro.
   // Só uma vez: a página se atualiza sozinha e não pode desfazer o que a pessoa já mexeu.
@@ -151,6 +192,7 @@ function ModalNovaCampanha({
         if (d.cliente_id && cliente && (!d.nome || d.nome === cliente.nome)) marcados.add(d.celular)
         else soltos.push({ nome: d.nome ?? '', celular: d.celular })
       }
+      ultimaSalva.current = assinatura(marcados, soltos)
       setSelecionados(marcados)
       setAvulsos(soltos)
     })
@@ -208,6 +250,8 @@ function ModalNovaCampanha({
   async function handleEnviar() {
     if (!campanhaId || totalDestinatarios === 0) return
     setEnviando(true)
+    if (timerSalvar.current) { clearTimeout(timerSalvar.current); timerSalvar.current = null }
+    await filaSalvar.current
     const r1 = await adicionarDestinatariosAction(campanhaId, [...selecionados], avulsos)
     if (r1.error) { setEnviando(false); setCriandoErr(r1.error); return }
     const r2 = await enviarCampanhaAction(campanhaId)
@@ -224,7 +268,7 @@ function ModalNovaCampanha({
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col justify-end bg-black/60 md:items-center md:justify-center md:p-4"
-      onClick={e => e.target === e.currentTarget && onFechar()}
+      onClick={e => e.target === e.currentTarget && void fechar()}
     >
       <div className="w-full rounded-t-2xl border border-border bg-card shadow-sm md:max-w-xl md:rounded-xl">
         {/* Handle visual mobile */}
@@ -234,7 +278,7 @@ function ModalNovaCampanha({
 
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <h2 className="text-sm font-semibold text-foreground">{titulo}</h2>
-          <button onClick={onFechar} aria-label="Fechar" className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground">
+          <button onClick={() => void fechar()} aria-label="Fechar" className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground">
             <XCircle className="h-4 w-4" />
           </button>
         </div>
@@ -327,7 +371,7 @@ function ModalNovaCampanha({
             >
               <button
                 type="button"
-                onClick={() => (rascunho ? onFechar() : setStep('tipo'))}
+                onClick={() => (rascunho ? void fechar() : setStep('tipo'))}
                 className="flex-1 rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent"
               >
                 {rascunho ? 'Fechar' : '← Voltar'}
@@ -415,6 +459,11 @@ function ModalNovaCampanha({
             <p className="text-xs text-muted-foreground tabular-nums">
               {selecionados.size} cliente{selecionados.size !== 1 ? 's' : ''} selecionado{selecionados.size !== 1 ? 's' : ''}
               {avulsos.length > 0 && <> · {avulsos.length} sem cadastro</>}
+              <span aria-live="polite" className={salvamento === 'erro' ? 'text-destructive' : ''}>
+                {salvamento === 'salvando' && ' · salvando…'}
+                {salvamento === 'salvo' && ' · lista salva no rascunho'}
+                {salvamento === 'erro' && ' · não foi possível salvar a lista, tente de novo'}
+              </span>
             </p>
             {carregandoLista && (
               <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -451,7 +500,7 @@ function ModalNovaCampanha({
               style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom, 0px))' }}
             >
               <button
-                onClick={() => setStep(1)}
+                onClick={() => { void salvarAgora(); setStep(1) }}
                 className="rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent"
               >
                 ← Voltar

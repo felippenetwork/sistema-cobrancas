@@ -96,7 +96,31 @@ export async function adicionarDestinatariosAction(
   celulares: string[],
   avulsos: { nome: string; celular: string }[] = [],
 ): Promise<Result> {
+  return gravarLista(campanhaId, celulares, avulsos, false)
+}
+
+/**
+ * Salvamento automático da lista enquanto a pessoa monta o disparo: fechar a janela não perde os
+ * números já escolhidos. Aceita lista vazia (tirou todo mundo) e não atualiza a página inteira.
+ */
+export async function salvarListaRascunhoAction(
+  campanhaId: string,
+  celulares: string[],
+  avulsos: { nome: string; celular: string }[] = [],
+): Promise<Result> {
+  return gravarLista(campanhaId, celulares, avulsos, true)
+}
+
+async function gravarLista(
+  campanhaId: string,
+  celulares: string[],
+  avulsos: { nome: string; celular: string }[],
+  rascunho: boolean,
+): Promise<Result> {
   try {
+    if (!Array.isArray(celulares) || celulares.length > 10_000 || celulares.some(c => typeof c !== 'string' || c.length > 30)) {
+      return { error: 'Lista de clientes inválida.' }
+    }
     const parsedAvulsos = schemaAvulsos.safeParse(avulsos)
     if (!parsedAvulsos.success) return { error: parsedAvulsos.error.issues[0]?.message ?? 'Contatos inválidos.' }
     const nomeAvulso = new Map<string, string | null>()
@@ -124,7 +148,7 @@ export async function adicionarDestinatariosAction(
       ...celulares.map(c => c.replace(/\D/g, '').trim()).filter(Boolean),
       ...nomeAvulso.keys(),
     ])]
-    if (!celularesUnicos.length) return { error: 'Escolha pelo menos um destinatário.' }
+    if (!celularesUnicos.length && !rascunho) return { error: 'Escolha pelo menos um destinatário.' }
     if (celularesUnicos.length > 10_000) return { error: 'O disparo pode ter no máximo 10.000 números.' }
 
     const clienteMap = new Map<string, { id: string; celular: string; nome: string | null }>()
@@ -179,7 +203,8 @@ export async function adicionarDestinatariosAction(
       .eq('id', campanhaId)
       .eq('conta_id', contaId)
 
-    revalidatePath('/disparos')
+    // No salvamento automático a tela atualiza a lista ao fechar a janela (sem recarregar a cada clique).
+    if (!rascunho) revalidatePath('/disparos')
     return { error: null }
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }

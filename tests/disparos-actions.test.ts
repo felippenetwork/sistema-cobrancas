@@ -18,7 +18,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => mocks.db.atual }))
 
-import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
+import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, salvarListaRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
@@ -269,6 +269,19 @@ describe('continuar disparo em rascunho', () => {
       { celular: '5521999990001', nome: 'Maria', cliente_id: null },
       { celular: '5521999990003', nome: 'Pedro', cliente_id: null },
     ] })
+  })
+
+  it('salvamento automático: grava a lista no rascunho, aceita lista vazia e não mexe em disparo já enviado', async () => {
+    expect((await salvarListaRascunhoAction(RASCUNHO, [], [{ nome: 'Maria', celular: '21999990001' }])).error).toBeNull()
+    expect((await destinatariosDoRascunhoAction(RASCUNHO)).destinatarios).toEqual([{ celular: '5521999990001', nome: 'Maria', cliente_id: null }])
+    expect((await salvarListaRascunhoAction(RASCUNHO, [], [])).error).toBeNull()
+    expect(db.linhas('campanha_destinatarios')).toEqual([])
+    expect(db.linhas('campanhas_wa')[0].total_destinatarios).toBe(0)
+
+    db.linhas('campanhas_wa')[0].status = 'enviando'
+    expect((await salvarListaRascunhoAction(RASCUNHO, [], [{ nome: 'X', celular: '21999990009' }])).error).toMatch(/rascunho/)
+    expect((await salvarListaRascunhoAction(RASCUNHO_OUTRA, [], [{ nome: 'X', celular: '21999990009' }])).error).toBe('Campanha não encontrada.')
+    expect(db.linhas('campanha_destinatarios')).toEqual([])
   })
 
   it('lista de rascunho de outra conta ou já enviado não abre', async () => {
