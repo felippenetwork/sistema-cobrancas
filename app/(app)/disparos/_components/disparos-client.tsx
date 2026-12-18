@@ -1,8 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart } from 'lucide-react'
+import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart, UserPlus, X } from 'lucide-react'
+import { normalizarCelular } from '@/lib/disparo/progressivo'
+import { formatarCelular } from '@/lib/validations/celular'
 import {
   criarCampanhaAction, adicionarDestinatariosAction, enviarCampanhaAction,
   cancelarCampanhaAction, pausarCampanhaAction, retomarCampanhaAction,
@@ -115,6 +117,11 @@ function ModalNovaCampanha({
   const [pulados, setPulados]           = useState(0)
   const [modeloId, setModeloId]         = useState(modelos.length === 1 ? modelos[0].id : '')
   const [fluxoId, setFluxoId]           = useState('')
+  const [avulsos, setAvulsos]           = useState<{ nome: string; celular: string }[]>([])
+  const [avulsoNome, setAvulsoNome]     = useState('')
+  const [avulsoCel, setAvulsoCel]       = useState('')
+  const [avulsoErr, setAvulsoErr]       = useState<string | null>(null)
+  const nomeAvulsoRef                   = useRef<HTMLInputElement>(null)
 
   const clientesFiltrados = clientes.filter(c => {
     const nome = [c.nome, c.sobrenome].filter(Boolean).join(' ').toLowerCase()
@@ -141,10 +148,32 @@ function ModalNovaCampanha({
     if (r.id) { setCampanhaId(r.id); setStep(2) }
   }
 
+  function adicionarAvulso(e: React.FormEvent) {
+    e.preventDefault()
+    setAvulsoErr(null)
+    const celular = normalizarCelular(avulsoCel)
+    if (!celular) { setAvulsoErr('Número inválido. Use DDD + número, ex.: (21) 99999-0000.'); return }
+    if (avulsos.some(a => a.celular === celular) || selecionados.has(celular)) {
+      setAvulsoErr('Esse número já está na lista.'); return
+    }
+    const cadastrado = clientes.find(c => c.celular === celular)
+    if (cadastrado && !avulsoNome.trim()) {
+      // Número de cliente cadastrado sem nome digitado: só marca o cliente na lista.
+      setSelecionados(prev => new Set(prev).add(celular))
+    } else {
+      setAvulsos(prev => [...prev, { nome: avulsoNome.trim(), celular }])
+    }
+    setAvulsoNome('')
+    setAvulsoCel('')
+    nomeAvulsoRef.current?.focus()
+  }
+
+  const totalDestinatarios = selecionados.size + avulsos.length
+
   async function handleEnviar() {
-    if (!campanhaId || selecionados.size === 0) return
+    if (!campanhaId || totalDestinatarios === 0) return
     setEnviando(true)
-    const r1 = await adicionarDestinatariosAction(campanhaId, [...selecionados])
+    const r1 = await adicionarDestinatariosAction(campanhaId, [...selecionados], avulsos)
     if (r1.error) { setEnviando(false); setCriandoErr(r1.error); return }
     const r2 = await enviarCampanhaAction(campanhaId)
     setEnviando(false)
@@ -205,7 +234,7 @@ function ModalNovaCampanha({
               <Send className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               <span>
                 <span className="block text-sm font-medium text-foreground">Normal</span>
-                <span className="block text-xs text-muted-foreground">Escolha clientes e um modelo. As mensagens saem uma após a outra, no ritmo seguro.</span>
+                <span className="block text-xs text-muted-foreground">Escolha clientes (ou digite nome e número de quem não tem cadastro) e um modelo. As mensagens saem uma após a outra, no ritmo seguro.</span>
               </span>
             </button>
             <button
@@ -276,10 +305,69 @@ function ModalNovaCampanha({
             </div>
           </form>
         ) : (
-          <div className="flex flex-col gap-4 p-5" style={{ maxHeight: '70dvh' }}>
+          <div className="flex flex-col gap-4 overflow-y-auto p-5" style={{ maxHeight: '80dvh' }}>
             {criandoErr && (
               <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">{criandoErr}</p>
             )}
+
+            {/* Contatos sem cadastro: nome + número digitados na hora */}
+            <form onSubmit={adicionarAvulso} className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">
+              <p className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                <UserPlus className="h-3.5 w-3.5 text-primary" />
+                Adicionar quem não tem cadastro
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  ref={nomeAvulsoRef}
+                  value={avulsoNome}
+                  onChange={e => setAvulsoNome(e.target.value)}
+                  maxLength={80}
+                  placeholder="Nome"
+                  aria-label="Nome do contato"
+                  className="min-w-0 flex-1 rounded-lg border border-border bg-input px-3 py-2.5 text-sm text-foreground outline-none focus:border-primary"
+                />
+                <input
+                  value={avulsoCel}
+                  onChange={e => { setAvulsoCel(e.target.value); setAvulsoErr(null) }}
+                  inputMode="tel"
+                  placeholder="(21) 99999-0000"
+                  aria-label="Celular com DDD"
+                  aria-invalid={!!avulsoErr}
+                  className="min-w-0 flex-1 rounded-lg border border-border bg-input px-3 py-2.5 text-sm text-foreground outline-none focus:border-primary"
+                />
+                <button
+                  type="submit"
+                  disabled={!avulsoCel.trim()}
+                  className="flex items-center justify-center gap-1 rounded-lg bg-primary px-3 py-2.5 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  Adicionar
+                </button>
+              </div>
+              {avulsoErr && <p role="alert" className="text-xs text-destructive">{avulsoErr}</p>}
+              <p className="text-[11px] text-muted-foreground">
+                O nome vai no {'{{nome}}'} da mensagem. Número de fora do Brasil: digite com o código do país.
+              </p>
+              {avulsos.length > 0 && (
+                <ul className="flex flex-wrap gap-1.5" aria-label="Contatos sem cadastro adicionados">
+                  {avulsos.map(a => (
+                    <li key={a.celular} className="flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 py-0.5 pl-2.5 pr-1 text-xs text-foreground">
+                      <span className="max-w-[10rem] truncate">{a.nome || 'Sem nome'}</span>
+                      <span className="tabular-nums text-muted-foreground">{formatarCelular(a.celular)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAvulsos(prev => prev.filter(x => x.celular !== a.celular))}
+                        aria-label={`Tirar ${a.nome || a.celular} da lista`}
+                        className="rounded-full p-0.5 text-muted-foreground hover:text-destructive"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </form>
+
             <input
               value={busca}
               onChange={e => setBusca(e.target.value)}
@@ -287,10 +375,14 @@ function ModalNovaCampanha({
               aria-label="Buscar cliente ou celular"
               className="w-full rounded-xl border border-border bg-input px-3 py-3 text-sm text-foreground outline-none focus:border-primary"
             />
-            <p className="text-xs text-muted-foreground">
-              {selecionados.size} selecionado{selecionados.size !== 1 ? 's' : ''}
+            <p className="text-xs text-muted-foreground tabular-nums">
+              {selecionados.size} cliente{selecionados.size !== 1 ? 's' : ''} selecionado{selecionados.size !== 1 ? 's' : ''}
+              {avulsos.length > 0 && <> · {avulsos.length} sem cadastro</>}
             </p>
-            <div className="flex-1 overflow-y-auto space-y-1" style={{ maxHeight: '40dvh' }}>
+            <div className="flex-1 overflow-y-auto space-y-1" style={{ maxHeight: '30dvh' }}>
+              {clientes.length === 0 && (
+                <p className="px-3 py-4 text-xs text-muted-foreground">Nenhum cliente cadastrado — adicione os contatos acima.</p>
+              )}
               {clientesFiltrados.map(c => {
                 const nome = [c.nome, c.sobrenome].filter(Boolean).join(' ') || c.celular
                 const sel  = selecionados.has(c.celular)
@@ -324,11 +416,11 @@ function ModalNovaCampanha({
               </button>
               <button
                 onClick={handleEnviar}
-                disabled={selecionados.size === 0 || enviando}
+                disabled={totalDestinatarios === 0 || enviando}
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50"
               >
                 {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                {enviando ? `Enviando para ${selecionados.size}…` : `Enviar para ${selecionados.size}`}
+                {enviando ? `Enviando para ${totalDestinatarios}…` : `Enviar para ${totalDestinatarios}`}
               </button>
             </div>
           </div>

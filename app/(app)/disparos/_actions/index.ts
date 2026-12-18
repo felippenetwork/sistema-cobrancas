@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { getConta } from '@/lib/conta'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { interpretarLista, minutosDoDia } from '@/lib/disparo/progressivo'
+import { interpretarLista, minutosDoDia, normalizarCelular } from '@/lib/disparo/progressivo'
 import { BUCKET_MIDIA, TAMANHO_MAX_MIDIA, TIPOS_MIDIA, ehMidia, pastaDaConta, passosDoModelo, type Passo, type TipoMidia } from '@/lib/disparo/passos'
 import { lerAcoes, schemaAcoes, type Acao } from '@/lib/disparo/acoes'
 import type { LinhaRelatorio } from '@/lib/disparo/relatorio'
@@ -58,11 +58,31 @@ export async function criarCampanhaAction(
   }
 }
 
+const schemaAvulsos = z.array(z.object({
+  nome:    z.string().trim().max(80, 'O nome pode ter no máximo 80 letras.'),
+  celular: z.string().max(30),
+})).max(10_000)
+
+/**
+ * Destinatários do disparo normal: celulares de clientes cadastrados (marcados na lista) e
+ * contatos avulsos digitados na hora (nome + número, sem cadastro no sistema). O nome digitado
+ * vale para o {{nome}}; se o número for de um cliente, o disparo fica ligado a ele.
+ */
 export async function adicionarDestinatariosAction(
   campanhaId: string,
   celulares: string[],
+  avulsos: { nome: string; celular: string }[] = [],
 ): Promise<Result> {
   try {
+    const parsedAvulsos = schemaAvulsos.safeParse(avulsos)
+    if (!parsedAvulsos.success) return { error: parsedAvulsos.error.issues[0]?.message ?? 'Contatos inválidos.' }
+    const nomeAvulso = new Map<string, string | null>()
+    for (const a of parsedAvulsos.data) {
+      const cel = normalizarCelular(a.celular)
+      if (!cel) return { error: `Número inválido: ${a.celular}. Use DDD + número, ex.: (21) 99999-0000.` }
+      if (!nomeAvulso.has(cel)) nomeAvulso.set(cel, a.nome || null)
+    }
+
     const { supabase, contaId } = await getConta()
 
     // Valida que a campanha pertence à conta
@@ -77,22 +97,33 @@ export async function adicionarDestinatariosAction(
     if (campanha.status !== 'rascunho') return { error: 'Só é possível editar campanhas em rascunho.' }
 
     // Busca clientes por celular para vincular cliente_id
-    const celularesUnicos = [...new Set(celulares.map(c => c.replace(/\D/g, '').trim()).filter(Boolean))]
+    const celularesUnicos = [...new Set([
+      ...celulares.map(c => c.replace(/\D/g, '').trim()).filter(Boolean),
+      ...nomeAvulso.keys(),
+    ])]
+    if (!celularesUnicos.length) return { error: 'Escolha pelo menos um destinatário.' }
+    if (celularesUnicos.length > 10_000) return { error: 'O disparo pode ter no máximo 10.000 números.' }
 
-    const { data: clientes } = await supabase
-      .from('clientes')
-      .select('id, celular, nome')
-      .eq('conta_id', contaId)
-      .in('celular', celularesUnicos)
-
-    const clienteMap = new Map(clientes?.map(c => [c.celular, c]) ?? [])
+    const clienteMap = new Map<string, { id: string; celular: string; nome: string | null }>()
+    for (let i = 0; i < celularesUnicos.length; i += LOTE) {
+      const { data: clientes, error: cliErr } = await supabase
+        .from('clientes')
+        .select('id, celular, nome')
+        .eq('conta_id', contaId)
+        .in('celular', celularesUnicos.slice(i, i + LOTE))
+      if (cliErr) {
+        console.error('[disparos] leitura dos clientes do disparo falhou', { contaId, campanhaId, cliErr })
+        return { error: 'Não foi possível ler os clientes. Tente de novo.' }
+      }
+      for (const c of clientes ?? []) clienteMap.set(c.celular, c)
+    }
 
     const destinatarios = celularesUnicos.map((celular, ordem) => ({
       campanha_id: campanhaId,
       conta_id:    contaId,
       celular,
       ordem,
-      nome:        clienteMap.get(celular)?.nome ?? null,
+      nome:        nomeAvulso.get(celular) ?? clienteMap.get(celular)?.nome ?? null,
       cliente_id:  clienteMap.get(celular)?.id ?? null,
       status:      'pendente' as const,
     }))

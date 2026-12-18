@@ -18,7 +18,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => mocks.db.atual }))
 
-import { criarCampanhaAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
+import { adicionarDestinatariosAction, criarCampanhaAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
@@ -41,7 +41,7 @@ beforeEach(() => {
       { id: MODELO_ANTIGO, conta_id: CONTA, nome: 'Antigo', corpo: 'Texto antigo', passos: null },
       { id: MODELO_OUTRA, conta_id: OUTRA, nome: 'Da outra conta', corpo: 'x', passos: [texto] },
     ],
-    campanhas_wa: [], campanha_destinatarios: [],
+    campanhas_wa: [], campanha_destinatarios: [], clientes: [],
   })
   mocks.db.atual = db.cliente()
 })
@@ -168,6 +168,54 @@ describe('disparo normal a partir do modelo', () => {
     const r = await criarCampanhaAction({ error: null }, form({ nome: 'Julho', modelo_id: MODELO_OUTRA, conexao_id: NUMERO }))
     expect(r.error).toBe('Modelo não encontrado.')
     expect(db.linhas('campanhas_wa')).toEqual([])
+  })
+
+  describe('contatos sem cadastro (nome + número digitados)', () => {
+    const CLIENTE = '66666666-6666-4666-8666-666666666666'
+    const CLIENTE_OUTRA = '77777777-7777-4777-8777-777777777777'
+
+    async function rascunho() {
+      db.linhas('clientes').push(
+        { id: CLIENTE, conta_id: CONTA, nome: 'Ana', celular: '5521988880001' },
+        { id: CLIENTE_OUTRA, conta_id: OUTRA, nome: 'Da outra', celular: '5521977770001' },
+      )
+      const r = await criarCampanhaAction({ error: null }, form({ nome: 'Avulsos', modelo_id: MODELO, conexao_id: NUMERO }))
+      return r.id!
+    }
+
+    it('junta clientes marcados e avulsos; nome digitado vai para o {{nome}}; número de cliente liga ao cliente', async () => {
+      const id = await rascunho()
+      const r = await adicionarDestinatariosAction(id, ['5521988880001'], [
+        { nome: 'Bruno', celular: '(21) 99999-0001' },
+        { nome: '', celular: '+55 21 99999-0002' },
+        { nome: 'Bruno de novo', celular: '21999990001' },
+        { nome: 'Aninha', celular: '21 98888-0001' },
+        { nome: 'Vizinho', celular: '21977770001' },
+      ])
+      expect(r.error).toBeNull()
+      expect(db.linhas('campanha_destinatarios').map(d => [d.ordem, d.celular, d.nome, d.cliente_id])).toEqual([
+        [0, '5521988880001', 'Aninha', CLIENTE],
+        [1, '5521999990001', 'Bruno', null],
+        [2, '5521999990002', null, null],
+        [3, '5521977770001', 'Vizinho', null], // cliente de OUTRA conta não é ligado
+      ])
+      expect(db.linhas('campanhas_wa')[0].total_destinatarios).toBe(4)
+    })
+
+    it('recusa número inválido, nome longo demais e lista vazia sem gravar nada', async () => {
+      const id = await rascunho()
+      expect((await adicionarDestinatariosAction(id, [], [{ nome: 'X', celular: '1234' }])).error).toMatch(/Número inválido/)
+      expect((await adicionarDestinatariosAction(id, [], [{ nome: 'x'.repeat(81), celular: '21999990001' }])).error).toMatch(/80/)
+      expect((await adicionarDestinatariosAction(id, [], [])).error).toMatch(/pelo menos um/)
+      expect(db.linhas('campanha_destinatarios')).toEqual([])
+    })
+
+    it('campanha de outra conta: não encontrada', async () => {
+      db.linhas('campanhas_wa').push({ id: CLIENTE_OUTRA, conta_id: OUTRA, status: 'rascunho' })
+      const r = await adicionarDestinatariosAction(CLIENTE_OUTRA, [], [{ nome: 'X', celular: '21999990001' }])
+      expect(r.error).toBe('Campanha não encontrada.')
+      expect(db.linhas('campanha_destinatarios')).toEqual([])
+    })
   })
 })
 
