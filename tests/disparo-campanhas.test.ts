@@ -22,7 +22,7 @@ vi.mock('@/lib/uazapi', () => ({
   UazapiRateLimitError: mocks.UazapiRateLimitError,
 }))
 
-import { processarCampanhas } from '@/lib/disparo/campanhas'
+import { processarCampanhas, iniciarDisparosAgendados } from '@/lib/disparo/campanhas'
 
 const CONTA = 'conta-1'
 const CAMP = 'camp-1'
@@ -556,5 +556,25 @@ describe('ações depois do envio (lista ordenada)', () => {
   it('nota usa {{nome}} do contato', async () => {
     await rodar(comAcoes([{ tipo: 'nota', texto: 'Recebeu campanha, {{nome}}' }]))
     expect(mocks.editNotes).toHaveBeenCalledWith('tok', '5521999990001', 'Recebeu campanha, Maria')
+  })
+})
+
+describe('disparo em massa agendado', () => {
+  it('na hora marcada (ou depois) passa a enviando; antes da hora, rascunho e outros status ficam como estão', async () => {
+    const db = new FakeDb({
+      campanhas_wa: [
+        { id: 'a', conta_id: 'c1', status: 'agendada', agendado_para: '2026-12-18T12:00:00.000Z' },
+        { id: 'b', conta_id: 'c2', status: 'agendada', agendado_para: '2026-12-18T11:59:00.000Z' },
+        { id: 'c', conta_id: 'c1', status: 'agendada', agendado_para: '2026-12-18T12:01:00.000Z' },
+        { id: 'd', conta_id: 'c1', status: 'rascunho', agendado_para: '2026-12-18T11:00:00.000Z' },
+        { id: 'e', conta_id: 'c1', status: 'cancelada', agendado_para: '2026-12-18T11:00:00.000Z' },
+      ],
+    })
+    const agora = new Date('2026-12-18T12:00:00.000Z')
+    expect(await iniciarDisparosAgendados(db.cliente() as never, agora)).toBe(2)
+    expect(db.linhas('campanhas_wa').map(c => [c.id, c.status])).toEqual([
+      ['a', 'enviando'], ['b', 'enviando'], ['c', 'agendada'], ['d', 'rascunho'], ['e', 'cancelada'],
+    ])
+    expect(db.linhas('campanhas_wa')[0].iniciado_em).toBe(agora.toISOString())
   })
 })

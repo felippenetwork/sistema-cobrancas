@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { getConta } from '@/lib/conta'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { interpretarLista, minutosDoDia, normalizarCelular } from '@/lib/disparo/progressivo'
+import { instanteSP, interpretarLista, minutosDoDia, normalizarCelular } from '@/lib/disparo/progressivo'
 import { BUCKET_MIDIA, TAMANHO_MAX_MIDIA, TIPOS_MIDIA, ehMidia, pastaDaConta, passosDoModelo, type Passo, type TipoMidia } from '@/lib/disparo/passos'
 import { lerAcoes, schemaAcoes, type Acao } from '@/lib/disparo/acoes'
 import type { LinhaRelatorio } from '@/lib/disparo/relatorio'
@@ -83,8 +83,8 @@ export async function criarCampanhaAction(
   }
 }
 
-/** Disparo normal só é editado em rascunho ou pausado: o envio automático não mexe nesses. */
-const STATUS_EDITAVEIS = ['rascunho', 'pausada'] as const
+/** Disparo normal só é editado em rascunho, agendado (até a hora) ou pausado: o envio automático não mexe nesses. */
+const STATUS_EDITAVEIS = ['rascunho', 'agendada', 'pausada'] as const
 const MSG_NAO_EDITAVEL = 'Este disparo não pode ser editado agora. Pause o envio antes de editar.'
 
 const schemaAvulsos = z.array(z.object({
@@ -457,6 +457,62 @@ export async function enviarCampanhaAction(campanhaId: string): Promise<{
 
     revalidatePath('/disparos')
     return { error: null }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
+  }
+}
+
+const MAX_ANTECEDENCIA_MS = 366 * 24 * 60 * 60_000
+
+/**
+ * Agenda um disparo normal (rascunho ou já agendado) para dia e hora de Brasília: fica 'agendada'
+ * e o cron /api/cron/whatsapp-uazapi o coloca em 'enviando' quando a hora chegar
+ * (iniciarDisparosAgendados). Mesmas conferências do "Enviar agora", menos a conexão: o WhatsApp
+ * pode estar desconectado agora — na hora, sem conexão, o disparo espera reconectar.
+ */
+export async function agendarCampanhaAction(campanhaId: string, data: string, horaEnvio: string): Promise<Result & { agendadoPara?: string }> {
+  if (!z.string().uuid().safeParse(campanhaId).success) return { error: 'Campanha inválida.' }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data) || !hora.safeParse(horaEnvio).success) return { error: 'Data ou horário inválido.' }
+  const quando = instanteSP(data, horaEnvio)
+  if (isNaN(quando.getTime())) return { error: 'Data ou horário inválido.' }
+  if (quando.getTime() <= Date.now()) return { error: 'Escolha um horário que ainda não passou.' }
+  if (quando.getTime() - Date.now() > MAX_ANTECEDENCIA_MS) return { error: 'Agende para no máximo um ano à frente.' }
+  try {
+    const { supabase, contaId } = await getConta()
+    const { data: campanha, error } = await supabase
+      .from('campanhas_wa')
+      .select('id, status, tipo, conexao_id, total_destinatarios, passos, modelos_wa(corpo)')
+      .eq('id', campanhaId)
+      .eq('conta_id', contaId)
+      .maybeSingle()
+    if (error) {
+      console.error('[disparos] leitura para agendar falhou', { contaId, campanhaId, error })
+      return { error: 'Não foi possível ler o disparo. Tente de novo.' }
+    }
+    if (!campanha) return { error: 'Campanha não encontrada.' }
+    if (campanha.tipo === 'progressivo') return { error: 'O disparo progressivo já envia nos horários da janela; não precisa agendar.' }
+    if (!['rascunho', 'agendada'].includes(campanha.status)) return { error: 'Campanha já foi enviada ou está em andamento.' }
+    const modelo = campanha.modelos_wa as { corpo: string | null } | null
+    if (!campanha.passos && !modelo?.corpo) return { error: 'Escolha um modelo antes de agendar.' }
+    if (!campanha.total_destinatarios) return { error: 'Nenhum destinatário cadastrado.' }
+    if (!campanha.conexao_id) return { error: 'Este disparo está sem número de WhatsApp. Escolha o número no primeiro passo.' }
+
+    const { data: ok, error: updErr } = await supabase
+      .from('campanhas_wa')
+      .update({ status: 'agendada', agendado_para: quando.toISOString() })
+      .eq('id', campanhaId)
+      .eq('conta_id', contaId)
+      .in('status', ['rascunho', 'agendada'])
+      .select('id')
+      .maybeSingle()
+    if (updErr) {
+      console.error('[disparos] agendar falhou', { contaId, campanhaId, updErr })
+      return { error: 'Não foi possível agendar. Tente de novo.' }
+    }
+    if (!ok) return { error: 'Campanha já foi enviada ou está em andamento.' }
+
+    revalidatePath('/disparos')
+    return { error: null, agendadoPara: quando.toISOString() }
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
   }

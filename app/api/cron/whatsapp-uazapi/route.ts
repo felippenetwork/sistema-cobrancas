@@ -27,7 +27,7 @@ import { resolverVariaveis, resolverVariaveisLeves, VariaveisIndisponiveisError 
 import { atualizarStatusNotificacao, vereditoLembrete } from '@/lib/whatsapp/status-notificacao'
 import { cronAutorizado } from '@/lib/cron-auth'
 import type { Database } from '@/types/database'
-import { processarCampanhas } from '@/lib/disparo/campanhas'
+import { iniciarDisparosAgendados, processarCampanhas } from '@/lib/disparo/campanhas'
 import { processarAgendados } from '@/lib/disparo/agendados'
 import {
   getAllInstances,
@@ -405,6 +405,9 @@ export async function GET(req: NextRequest) {
     // Rate limit ou erro de rede na sincronização não impede tentar enviar
     // com o que já está gravado no banco desta última vez que funcionou.
   }
+
+  // Disparos em massa agendados cuja hora chegou entram na fila (lib/disparo/campanhas.ts).
+  await iniciarDisparosAgendados(supabase)
 
   // 2. Números conectados (vários por conta).
   const { data: conectadas, error: conErr } = await supabase

@@ -98,6 +98,29 @@ function cabeNoOrcamento(c: Campanha, digitacaoMs: number, inicioExecucao: numbe
   return Date.now() - inicioExecucao + precisa <= budgetMs
 }
 
+// ── Disparos agendados ────────────────────────────────────────────────────────
+
+/**
+ * Disparos normais agendados (status 'agendada', campanhas_wa.agendado_para) cuja hora chegou
+ * passam a 'enviando' — de todas as contas, uma vez por execução do cron, antes de processar os
+ * números. Daí em diante seguem a fila normal (ritmo anti-ban, janela de horário da conta,
+ * "não enviar para quem já recebeu" conferido antes de cada envio). Número desconectado na hora:
+ * o disparo espera, como qualquer disparo em andamento. Devolve quantos começaram.
+ */
+export async function iniciarDisparosAgendados(supabase: Supabase, agora: Date = new Date()): Promise<number> {
+  const { data, error } = await supabase
+    .from('campanhas_wa')
+    .update({ status: 'enviando', iniciado_em: agora.toISOString() })
+    .eq('status', 'agendada')
+    .lte('agendado_para', agora.toISOString())
+    .select('id')
+  if (error) {
+    console.error(`${log} iniciar disparos agendados falhou`, { error })
+    return 0
+  }
+  return (data ?? []).length
+}
+
 // ── Ponto de entrada ──────────────────────────────────────────────────────────
 
 /**

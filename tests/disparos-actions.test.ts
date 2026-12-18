@@ -1,7 +1,7 @@
 // Disparo a partir do modelo (app/(app)/disparos/_actions e app/(app)/wa-templates/_actions):
 // a sequência de mensagens mora no modelo, é validada ao salvar e COPIADA para o disparo na
 // criação; mídia só da pasta da própria conta no bucket; modelo de outra conta não serve.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeDb } from './helpers/fake-supabase'
 
 const mocks = vi.hoisted(() => ({ db: { atual: null as unknown } }))
@@ -18,7 +18,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => mocks.db.atual }))
 
-import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, editarProgressivoAction, reiniciarCampanhaAction, retomarCampanhaAction, salvarListaRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
+import { adicionarDestinatariosAction, agendarCampanhaAction, criarCampanhaAction, destinatariosDoRascunhoAction, editarProgressivoAction, reiniciarCampanhaAction, retomarCampanhaAction, salvarListaRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
@@ -440,6 +440,45 @@ describe('editar disparo progressivo pausado', () => {
     expect((await editarProgressivoAction(edicao({ campanhaId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }))).error).toBe('Disparo não encontrado.')
     expect((await editarProgressivoAction(edicao({ conexaoIds: [NUMERO_OUTRA] }))).error).toMatch(/Pause|não encontrado/)
     expect(db.linhas('campanha_destinatarios')).toHaveLength(4)
+  })
+})
+
+describe('agendar disparo em massa', () => {
+  const CAMP = '12121212-1212-4212-8212-121212121212'
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-18T13:00:00Z')) // 10:00 em Brasília
+    db.linhas('campanhas_wa').push({
+      id: CAMP, conta_id: CONTA, nome: 'Natal', status: 'rascunho', tipo: 'normal', modelo_id: MODELO, passos: [texto],
+      conexao_id: NUMERO, total_destinatarios: 0,
+    })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('agenda no horário de Brasília e pode reagendar; editar continua liberado até a hora', async () => {
+    await adicionarDestinatariosAction(CAMP, [], [{ nome: 'Maria', celular: '21999990001' }])
+    const r = await agendarCampanhaAction(CAMP, '2026-12-24', '09:30')
+    expect(r).toEqual({ error: null, agendadoPara: '2026-12-24T12:30:00.000Z' })
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ status: 'agendada', agendado_para: '2026-12-24T12:30:00.000Z' })
+
+    expect((await salvarListaRascunhoAction(CAMP, [], [{ nome: 'Maria', celular: '21999990001' }, { nome: 'João', celular: '21999990002' }])).error).toBeNull()
+    expect(db.linhas('campanha_destinatarios')).toHaveLength(2)
+    expect((await agendarCampanhaAction(CAMP, '2026-12-24', '14:00')).agendadoPara).toBe('2026-12-24T17:00:00.000Z')
+  })
+
+  it('recusa horário passado, mais de um ano, sem contatos, já em andamento, progressivo e de outra conta', async () => {
+    expect((await agendarCampanhaAction(CAMP, '2026-12-18', '09:00')).error).toMatch(/ainda não passou/)
+    expect((await agendarCampanhaAction(CAMP, '2028-01-01', '09:00')).error).toMatch(/um ano/)
+    expect((await agendarCampanhaAction(CAMP, '2026-12-24', '25:00')).error).toMatch(/inválido/)
+    expect((await agendarCampanhaAction(CAMP, '2026-12-24', '09:00')).error).toMatch(/Nenhum destinatário/)
+    db.linhas('campanhas_wa')[0].total_destinatarios = 3
+    db.linhas('campanhas_wa')[0].status = 'enviando'
+    expect((await agendarCampanhaAction(CAMP, '2026-12-24', '09:00')).error).toMatch(/em andamento/)
+    db.linhas('campanhas_wa')[0].status = 'rascunho'
+    db.linhas('campanhas_wa')[0].tipo = 'progressivo'
+    expect((await agendarCampanhaAction(CAMP, '2026-12-24', '09:00')).error).toMatch(/progressivo/)
+    db.linhas('campanhas_wa')[0].conta_id = OUTRA
+    expect((await agendarCampanhaAction(CAMP, '2026-12-24', '09:00')).error).toBe('Campanha não encontrada.')
   })
 })
 

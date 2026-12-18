@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart, UserPlus, X, Pencil, RotateCcw } from 'lucide-react'
+import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart, UserPlus, X, Pencil, RotateCcw, CalendarClock } from 'lucide-react'
 import { normalizarCelular } from '@/lib/disparo/progressivo'
 import { formatarCelular } from '@/lib/validations/celular'
 import {
   criarCampanhaAction, adicionarDestinatariosAction, enviarCampanhaAction,
   cancelarCampanhaAction, pausarCampanhaAction, retomarCampanhaAction, destinatariosDoRascunhoAction,
-  salvarListaRascunhoAction, reiniciarCampanhaAction,
+  salvarListaRascunhoAction, reiniciarCampanhaAction, agendarCampanhaAction,
 } from '../_actions'
 import { dataSP, quotaDoDia } from '@/lib/disparo/progressivo'
 import { ProgressivoForm } from './progressivo-form'
@@ -93,6 +93,27 @@ function OpcaoRegistro({ name, defaultChecked, titulo, descricao }: {
   )
 }
 
+// ── Agendamento (data e hora de Brasília) ─────────────────────────────────────
+
+/** Dia e hora (São Paulo) de um instante, no formato dos campos date/time. */
+function campoSP(d: Date): { data: string; hora: string } {
+  return {
+    data: d.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }),
+    hora: d.toLocaleTimeString('en-GB', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hour12: false }),
+  }
+}
+
+/** Sugestão: daqui a uma hora, hora cheia. */
+function sugestaoAgendamento(): { data: string; hora: string } {
+  const em = new Date(Date.now() + 60 * 60_000)
+  const { data, hora } = campoSP(em)
+  return { data, hora: `${hora.slice(0, 2)}:00` }
+}
+
+const dataHoraSP = (iso: string) => new Date(iso).toLocaleString('pt-BR', {
+  timeZone: 'America/Sao_Paulo', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+})
+
 // ── Modal novo disparo (bottom sheet no mobile) ───────────────────────────────
 
 function ModalNovaCampanha({
@@ -117,6 +138,13 @@ function ModalNovaCampanha({
   const [campanhaId, setCampanhaId]     = useState<string | null>(rascunho?.id ?? null)
   const [carregandoLista, setCarregandoLista] = useState(!!rascunho && !editandoProgressivo && rascunho.total_destinatarios > 0)
   const pausada = rascunho?.status === 'pausada'
+  const agendada = rascunho?.status === 'agendada'
+  const [quando, setQuando] = useState<'agora' | 'agendar'>(agendada ? 'agendar' : 'agora')
+  const [agenda, setAgenda] = useState(() =>
+    agendada && rascunho?.agendado_para && new Date(rascunho.agendado_para).getTime() > Date.now()
+      ? campoSP(new Date(rascunho.agendado_para)) : sugestaoAgendamento())
+  const [agendadoPara, setAgendadoPara] = useState<string | null>(null)
+  const hojeSP = campoSP(new Date()).data
   const [processados, setProcessados] = useState(0)
   const [retomada, setRetomada]       = useState(false)
   const [criandoErr, setCriandoErr]     = useState<string | null>(null)
@@ -267,16 +295,24 @@ function ModalNovaCampanha({
       setEnviada(true)
       return
     }
+    if (quando === 'agendar') {
+      const r4 = await agendarCampanhaAction(campanhaId, agenda.data, agenda.hora)
+      setEnviando(false)
+      if (r4.error) { setCriandoErr(r4.error); return }
+      setAgendadoPara(r4.agendadoPara ?? null)
+      setEnviada(true)
+      return
+    }
     const r2 = await enviarCampanhaAction(campanhaId)
     setEnviando(false)
     if (r2.error) { setCriandoErr(r2.error); return }
     setEnviada(true)
   }
 
-  const titulo = enviada ? (retomada ? 'Disparo retomado' : 'Disparo iniciado')
+  const titulo = enviada ? (agendadoPara ? 'Disparo agendado' : retomada ? 'Disparo retomado' : 'Disparo iniciado')
     : step === 'tipo' ? 'Novo disparo'
     : step === 'progressivo' ? (editandoProgressivo ? 'Editar disparo progressivo' : 'Disparo progressivo')
-    : step === 1 ? (pausada ? 'Editar disparo' : rascunho ? 'Continuar disparo' : 'Nova campanha')
+    : step === 1 ? (pausada ? 'Editar disparo' : agendada ? 'Editar disparo agendado' : rascunho ? 'Continuar disparo' : 'Nova campanha')
     : pausada ? 'Quem ainda vai receber' : 'Selecionar destinatários'
 
   return (
@@ -301,9 +337,13 @@ function ModalNovaCampanha({
           <div className="space-y-4 p-8 text-center" style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom, 0px))' }}>
             <CheckCircle className="mx-auto h-12 w-12 text-green-500" />
             <div>
-              <p className="text-lg font-semibold text-foreground">{retomada ? 'Envio retomado com as alterações' : 'Disparo na fila de envio'}</p>
+              <p className="text-lg font-semibold text-foreground">
+                {agendadoPara ? `Agendado para ${dataHoraSP(agendadoPara)}` : retomada ? 'Envio retomado com as alterações' : 'Disparo na fila de envio'}
+              </p>
               <p className="mt-1 text-sm text-muted-foreground">
-                As mensagens saem aos poucos, no ritmo seguro — acompanhe o progresso na lista de disparos.
+                {agendadoPara
+                  ? 'Na hora marcada o disparo começa sozinho e as mensagens saem aos poucos, no ritmo seguro. Até lá, dá para editar ou cancelar na lista de disparos.'
+                  : 'As mensagens saem aos poucos, no ritmo seguro — acompanhe o progresso na lista de disparos.'}
               </p>
               {pulados > 0 && (
                 <p className="mt-2 text-sm text-muted-foreground">
@@ -516,6 +556,39 @@ function ModalNovaCampanha({
                 )
               })}
             </div>
+            {!pausada && (
+              <fieldset className="space-y-2 rounded-xl border border-border p-3">
+                <legend className="px-1 text-xs font-medium text-foreground">Quando enviar</legend>
+                <div role="radiogroup" className="flex gap-1 rounded-lg bg-muted p-1">
+                  {([['agora', 'Enviar agora'], ['agendar', 'Agendar']] as const).map(([v, rotulo]) => (
+                    <button key={v} type="button" role="radio" aria-checked={quando === v} onClick={() => setQuando(v)}
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-2 text-sm transition ${quando === v ? 'bg-card font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+                      {v === 'agora' ? <Send className="h-3.5 w-3.5" /> : <CalendarClock className="h-3.5 w-3.5" />}
+                      {rotulo}
+                    </button>
+                  ))}
+                </div>
+                {quando === 'agendar' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="text-xs text-muted-foreground">
+                        Dia
+                        <input type="date" value={agenda.data} min={hojeSP} onChange={e => setAgenda(a => ({ ...a, data: e.target.value }))}
+                          className="mt-1 w-full rounded-lg border border-border bg-input px-3 py-2 text-sm text-foreground tabular-nums outline-none focus:border-primary" />
+                      </label>
+                      <label className="text-xs text-muted-foreground">
+                        Hora (Brasília)
+                        <input type="time" value={agenda.hora} onChange={e => setAgenda(a => ({ ...a, hora: e.target.value }))}
+                          className="mt-1 w-full rounded-lg border border-border bg-input px-3 py-2 text-sm text-foreground tabular-nums outline-none focus:border-primary" />
+                      </label>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Na hora marcada o disparo começa sozinho, no ritmo seguro e dentro do horário de envio das configurações. Se o WhatsApp estiver desconectado, ele espera reconectar.
+                    </p>
+                  </>
+                )}
+              </fieldset>
+            )}
             <div
               className="flex gap-3 border-t border-border pt-4"
               style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom, 0px))' }}
@@ -537,13 +610,15 @@ function ModalNovaCampanha({
               )}
               <button
                 onClick={handleEnviar}
-                disabled={totalDestinatarios === 0 || enviando || carregandoLista}
+                disabled={totalDestinatarios === 0 || enviando || carregandoLista || (quando === 'agendar' && !pausada && (!agenda.data || !agenda.hora))}
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50"
               >
-                {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : quando === 'agendar' && !pausada ? <CalendarClock className="h-4 w-4" /> : <Send className="h-4 w-4" />}
                 {pausada
                   ? (enviando ? 'Retomando…' : `Salvar e retomar (${totalDestinatarios})`)
-                  : (enviando ? `Enviando para ${totalDestinatarios}…` : `Enviar para ${totalDestinatarios}`)}
+                  : quando === 'agendar'
+                    ? (enviando ? 'Agendando…' : `Agendar para ${totalDestinatarios}`)
+                    : (enviando ? `Enviando para ${totalDestinatarios}…` : `Enviar para ${totalDestinatarios}`)}
               </button>
             </div>
           </div>
@@ -755,6 +830,12 @@ export function DisparosClient({
                       {c.tipo === 'progressivo' && (
                         <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{resumoProgressivo(c)}</p>
                       )}
+                      {c.status === 'agendada' && c.agendado_para && (
+                        <p className="mt-0.5 flex items-center gap-1 text-xs text-blue-500 tabular-nums">
+                          <CalendarClock className="h-3.5 w-3.5" />
+                          Começa {dataHoraSP(c.agendado_para)}
+                        </p>
+                      )}
                       {c.tipo === 'progressivo' && emAndamento && <AgendaDoDia c={c} itens={agenda[c.id] ?? []} nomeDoNumero={nomeDoNumero} />}
                       {(c.modelos_wa || (c.passos && c.passos.length > 1)) && (
                         <p className="mt-0.5 text-xs text-muted-foreground">
@@ -798,7 +879,7 @@ export function DisparosClient({
 
                     {/* Ações */}
                     <div className="flex shrink-0 gap-2">
-                      {((c.status === 'rascunho' && c.tipo === 'normal') || c.status === 'pausada') && (
+                      {(((c.status === 'rascunho' || c.status === 'agendada') && c.tipo === 'normal') || c.status === 'pausada') && (
                         <button
                           onClick={() => setContinuar(c)}
                           aria-label={`${c.status === 'rascunho' ? 'Continuar' : 'Editar'} ${c.nome}`}
