@@ -2,12 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart, UserPlus, X } from 'lucide-react'
+import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart, UserPlus, X, Pencil } from 'lucide-react'
 import { normalizarCelular } from '@/lib/disparo/progressivo'
 import { formatarCelular } from '@/lib/validations/celular'
 import {
   criarCampanhaAction, adicionarDestinatariosAction, enviarCampanhaAction,
-  cancelarCampanhaAction, pausarCampanhaAction, retomarCampanhaAction,
+  cancelarCampanhaAction, pausarCampanhaAction, retomarCampanhaAction, destinatariosDoRascunhoAction,
 } from '../_actions'
 import { dataSP, quotaDoDia } from '@/lib/disparo/progressivo'
 import { ProgressivoForm } from './progressivo-form'
@@ -47,6 +47,8 @@ type Campanha = {
   acoes: unknown
   conexao_id: string | null
   conexao_ids: string[] | null
+  modelo_id: string | null
+  fluxo_id: string | null
   modelos_wa: { nome: string; status: string } | null
 }
 
@@ -97,17 +99,21 @@ function ModalNovaCampanha({
   clientes,
   fluxos,
   numeros,
+  rascunho,
   onFechar,
 }: {
   modelos: Modelo[]
   clientes: Cliente[]
   fluxos: FluxoDisparo[]
   numeros: NumeroWhatsApp[]
+  /** Disparo normal em rascunho para continuar de onde parou (tudo preenchido, editável). */
+  rascunho?: Campanha
   onFechar: () => void
 }) {
-  const [conexaoId, setConexaoId]       = useState(() => numeroPadrao(numeros))
-  const [step, setStep]                 = useState<'tipo' | 1 | 2 | 'progressivo'>('tipo')
-  const [campanhaId, setCampanhaId]     = useState<string | null>(null)
+  const [conexaoId, setConexaoId]       = useState(() => rascunho?.conexao_id ?? numeroPadrao(numeros))
+  const [step, setStep]                 = useState<'tipo' | 1 | 2 | 'progressivo'>(rascunho ? 1 : 'tipo')
+  const [campanhaId, setCampanhaId]     = useState<string | null>(rascunho?.id ?? null)
+  const [carregandoLista, setCarregandoLista] = useState(!!rascunho && rascunho.total_destinatarios > 0)
   const [criandoErr, setCriandoErr]     = useState<string | null>(null)
   const [criando, setCriando]           = useState(false)
   const [selecionados, setSelecionados] = useState<Set<string>>(new Set())
@@ -115,13 +121,42 @@ function ModalNovaCampanha({
   const [enviando, setEnviando]         = useState(false)
   const [enviada, setEnviada]           = useState(false)
   const [pulados, setPulados]           = useState(0)
-  const [modeloId, setModeloId]         = useState(modelos.length === 1 ? modelos[0].id : '')
-  const [fluxoId, setFluxoId]           = useState('')
+  const [modeloId, setModeloId]         = useState(() =>
+    rascunho?.modelo_id && modelos.some(m => m.id === rascunho.modelo_id) ? rascunho.modelo_id
+      : modelos.length === 1 ? modelos[0].id : '')
+  const [fluxoId, setFluxoId]           = useState(rascunho?.fluxo_id ?? '')
   const [avulsos, setAvulsos]           = useState<{ nome: string; celular: string }[]>([])
   const [avulsoNome, setAvulsoNome]     = useState('')
   const [avulsoCel, setAvulsoCel]       = useState('')
   const [avulsoErr, setAvulsoErr]       = useState<string | null>(null)
   const nomeAvulsoRef                   = useRef<HTMLInputElement>(null)
+
+  // Rascunho com lista já salva: traz de volta quem estava marcado e os contatos sem cadastro.
+  // Só uma vez: a página se atualiza sozinha e não pode desfazer o que a pessoa já mexeu.
+  const listaCarregada = useRef(false)
+  useEffect(() => {
+    if (!rascunho || rascunho.total_destinatarios === 0 || listaCarregada.current) return
+    listaCarregada.current = true
+    let vivo = true
+    let chegou = false
+    destinatariosDoRascunhoAction(rascunho.id).then(r => {
+      if (!vivo) return
+      chegou = true
+      setCarregandoLista(false)
+      if (r.error) { setCriandoErr(r.error); return }
+      const marcados = new Set<string>()
+      const soltos: { nome: string; celular: string }[] = []
+      for (const d of r.destinatarios ?? []) {
+        const cliente = clientes.find(c => c.celular === d.celular)
+        if (d.cliente_id && cliente && (!d.nome || d.nome === cliente.nome)) marcados.add(d.celular)
+        else soltos.push({ nome: d.nome ?? '', celular: d.celular })
+      }
+      setSelecionados(marcados)
+      setAvulsos(soltos)
+    })
+    // Desmontou antes da resposta (ex.: StrictMode em dev): deixa a próxima execução buscar de novo.
+    return () => { vivo = false; if (!chegou) listaCarregada.current = false }
+  }, [rascunho, clientes])
 
   const clientesFiltrados = clientes.filter(c => {
     const nome = [c.nome, c.sobrenome].filter(Boolean).join(' ').toLowerCase()
@@ -184,7 +219,7 @@ function ModalNovaCampanha({
   const titulo = enviada ? 'Disparo iniciado'
     : step === 'tipo' ? 'Novo disparo'
     : step === 'progressivo' ? 'Disparo progressivo'
-    : step === 1 ? 'Nova campanha' : 'Selecionar destinatários'
+    : step === 1 ? (rascunho ? 'Continuar disparo' : 'Nova campanha') : 'Selecionar destinatários'
 
   return (
     <div
@@ -258,6 +293,7 @@ function ModalNovaCampanha({
           />
         ) : step === 1 ? (
           <form onSubmit={handleCriar} className="space-y-4 p-5">
+            {campanhaId && <input type="hidden" name="campanha_id" value={campanhaId} />}
             {criandoErr && (
               <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">{criandoErr}</p>
             )}
@@ -266,6 +302,7 @@ function ModalNovaCampanha({
               <input
                 id="camp-nome"
                 name="nome"
+                defaultValue={rascunho?.nome}
                 required
                 placeholder="Lembrete julho 2026"
                 className="w-full rounded-xl border border-border bg-input px-3 py-3 text-sm text-foreground outline-none focus:border-primary"
@@ -279,9 +316,9 @@ function ModalNovaCampanha({
             </div>
             <div className="space-y-2">
               <FluxoEscolha id="camp-fluxo" name="fluxo_id" fluxos={fluxos} valor={fluxoId} onChange={setFluxoId} />
-              <OpcaoRegistro name="registrar_enviados" defaultChecked titulo="Registrar quem receber"
+              <OpcaoRegistro name="registrar_enviados" defaultChecked={rascunho?.registrar_enviados ?? true} titulo="Registrar quem receber"
                 descricao="Guarda cada número que recebeu, para os próximos disparos poderem pular." />
-              <OpcaoRegistro name="excluir_ja_enviados" titulo="Não enviar para quem já recebeu"
+              <OpcaoRegistro name="excluir_ja_enviados" defaultChecked={rascunho?.excluir_ja_enviados} titulo="Não enviar para quem já recebeu"
                 descricao="Pula os números registrados em disparos anteriores." />
             </div>
             <div
@@ -290,10 +327,10 @@ function ModalNovaCampanha({
             >
               <button
                 type="button"
-                onClick={() => setStep('tipo')}
+                onClick={() => (rascunho ? onFechar() : setStep('tipo'))}
                 className="flex-1 rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent"
               >
-                ← Voltar
+                {rascunho ? 'Fechar' : '← Voltar'}
               </button>
               <button
                 type="submit"
@@ -379,6 +416,11 @@ function ModalNovaCampanha({
               {selecionados.size} cliente{selecionados.size !== 1 ? 's' : ''} selecionado{selecionados.size !== 1 ? 's' : ''}
               {avulsos.length > 0 && <> · {avulsos.length} sem cadastro</>}
             </p>
+            {carregandoLista && (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Trazendo a lista que você já tinha escolhido…
+              </p>
+            )}
             <div className="flex-1 overflow-y-auto space-y-1" style={{ maxHeight: '30dvh' }}>
               {clientes.length === 0 && (
                 <p className="px-3 py-4 text-xs text-muted-foreground">Nenhum cliente cadastrado — adicione os contatos acima.</p>
@@ -416,7 +458,7 @@ function ModalNovaCampanha({
               </button>
               <button
                 onClick={handleEnviar}
-                disabled={totalDestinatarios === 0 || enviando}
+                disabled={totalDestinatarios === 0 || enviando || carregandoLista}
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50"
               >
                 {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -521,6 +563,7 @@ export function DisparosClient({
 }) {
   const nomeDoNumero = (id: string | null) => numeros.find(n => n.id === id)?.nome ?? 'número removido'
   const [modalNovo, setModalNovo] = useState(false)
+  const [continuar, setContinuar] = useState<Campanha | null>(null)
   const [ocupado, setOcupado]     = useState<string | null>(null)
   const [relatorio, setRelatorio] = useState<{ id: string; nome: string } | null>(null)
   const [erro, setErro]           = useState<string | null>(null)
@@ -543,6 +586,17 @@ export function DisparosClient({
           fluxos={fluxos}
           numeros={numeros}
           onFechar={() => setModalNovo(false)}
+        />
+      )}
+      {continuar && (
+        <ModalNovaCampanha
+          key={continuar.id}
+          modelos={modelos}
+          clientes={clientes}
+          fluxos={fluxos}
+          numeros={numeros}
+          rascunho={continuar}
+          onFechar={() => setContinuar(null)}
         />
       )}
 
@@ -663,6 +717,16 @@ export function DisparosClient({
 
                     {/* Ações */}
                     <div className="flex shrink-0 gap-2">
+                      {c.status === 'rascunho' && c.tipo === 'normal' && (
+                        <button
+                          onClick={() => setContinuar(c)}
+                          aria-label={`Continuar ${c.nome}`}
+                          className="flex items-center gap-1 rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition hover:opacity-90"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Continuar</span>
+                        </button>
+                      )}
                       {(c.status === 'concluida' || c.status === 'cancelada') && (
                         <button
                           onClick={() => setRelatorio({ id: c.id, nome: c.nome })}

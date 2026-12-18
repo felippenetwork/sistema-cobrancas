@@ -31,7 +31,7 @@ export default async function DisparosPage() {
         id, nome, status, tipo, total_destinatarios, total_enviados, total_falhas, total_pulados,
         agendado_para, iniciado_em, concluido_em, criado_em,
         janela_inicio, janela_fim, prog_inicio, prog_maximo, prog_dia, prog_planejado_em,
-        registrar_enviados, excluir_ja_enviados, passos, etiqueta_adicionar_nome, etiqueta_remover_nome, acoes, conexao_id, conexao_ids,
+        registrar_enviados, excluir_ja_enviados, modelo_id, fluxo_id, passos, etiqueta_adicionar_nome, etiqueta_remover_nome, acoes, conexao_id, conexao_ids,
         modelos_wa(nome, status)
       `)
       .eq('conta_id', contaId)

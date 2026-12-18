@@ -18,7 +18,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => mocks.db.atual }))
 
-import { adicionarDestinatariosAction, criarCampanhaAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
+import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
@@ -216,6 +216,65 @@ describe('disparo normal a partir do modelo', () => {
       expect(r.error).toBe('Campanha não encontrada.')
       expect(db.linhas('campanha_destinatarios')).toEqual([])
     })
+  })
+})
+
+describe('continuar disparo em rascunho', () => {
+  const form = (campos: Record<string, string>) => {
+    const fd = new FormData()
+    Object.entries(campos).forEach(([k, v]) => fd.set(k, v))
+    return fd
+  }
+  const RASCUNHO = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const RASCUNHO_OUTRA = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+  beforeEach(() => {
+    db.linhas('campanhas_wa').push(
+      { id: RASCUNHO, conta_id: CONTA, nome: 'entrevista 2', status: 'rascunho', tipo: 'normal', modelo_id: MODELO_ANTIGO, conexao_id: NUMERO, total_destinatarios: 0 },
+      { id: RASCUNHO_OUTRA, conta_id: OUTRA, nome: 'Da outra', status: 'rascunho', tipo: 'normal', modelo_id: MODELO_OUTRA, conexao_id: NUMERO_OUTRA, total_destinatarios: 0 },
+    )
+  })
+
+  it('salvar com campanha_id edita o rascunho em vez de criar outro', async () => {
+    const r = await criarCampanhaAction({ error: null }, form({
+      campanha_id: RASCUNHO, nome: 'entrevista 2 (ajustada)', modelo_id: MODELO, conexao_id: NUMERO_2, excluir_ja_enviados: 'on',
+    }))
+    expect(r).toEqual({ error: null, id: RASCUNHO })
+    expect(db.linhas('campanhas_wa').filter(c => c.conta_id === CONTA)).toHaveLength(1)
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({
+      nome: 'entrevista 2 (ajustada)', modelo_id: MODELO, conexao_id: NUMERO_2, status: 'rascunho',
+      passos: [texto, imagem(CONTA)], registrar_enviados: false, excluir_ja_enviados: true,
+    })
+  })
+
+  it('não edita disparo que já saiu do rascunho nem de outra conta', async () => {
+    db.linhas('campanhas_wa')[0].status = 'enviando'
+    const r1 = await criarCampanhaAction({ error: null }, form({ campanha_id: RASCUNHO, nome: 'X', modelo_id: MODELO, conexao_id: NUMERO }))
+    expect(r1.error).toMatch(/não está mais em rascunho/)
+    const r2 = await criarCampanhaAction({ error: null }, form({ campanha_id: RASCUNHO_OUTRA, nome: 'X', modelo_id: MODELO, conexao_id: NUMERO }))
+    expect(r2.error).toMatch(/não está mais em rascunho/)
+    expect(db.linhas('campanhas_wa')[1]).toMatchObject({ nome: 'Da outra', modelo_id: MODELO_OUTRA })
+  })
+
+  it('a lista salva de novo substitui a anterior e volta ao reabrir', async () => {
+    await adicionarDestinatariosAction(RASCUNHO, [], [{ nome: 'Maria', celular: '21999990001' }, { nome: 'João', celular: '21999990002' }])
+    await adicionarDestinatariosAction(RASCUNHO, [], [{ nome: 'Maria', celular: '21999990001' }, { nome: 'Pedro', celular: '21999990003' }])
+    expect(db.linhas('campanha_destinatarios').map(d => [d.ordem, d.celular, d.nome])).toEqual([
+      [0, '5521999990001', 'Maria'], [1, '5521999990003', 'Pedro'],
+    ])
+    expect(db.linhas('campanhas_wa')[0].total_destinatarios).toBe(2)
+
+    const r = await destinatariosDoRascunhoAction(RASCUNHO)
+    expect(r).toEqual({ error: null, destinatarios: [
+      { celular: '5521999990001', nome: 'Maria', cliente_id: null },
+      { celular: '5521999990003', nome: 'Pedro', cliente_id: null },
+    ] })
+  })
+
+  it('lista de rascunho de outra conta ou já enviado não abre', async () => {
+    expect((await destinatariosDoRascunhoAction(RASCUNHO_OUTRA)).error).toBe('Disparo não encontrado.')
+    db.linhas('campanhas_wa')[0].status = 'concluida'
+    expect((await destinatariosDoRascunhoAction(RASCUNHO)).error).toMatch(/não está mais em rascunho/)
   })
 })
 

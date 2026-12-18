@@ -38,14 +38,37 @@ export async function criarCampanhaAction(
     const acoesDoForm = lerAcoesDoForm(formData)
     if ('erro' in acoesDoForm) return { error: acoesDoForm.erro }
 
+    const campos = {
+      conexao_id: numero.id, nome, modelo_id: modeloId, passos: seq.passos, fluxo_id: fluxo,
+      registrar_enviados:  formData.get('registrar_enviados') === 'on',
+      excluir_ja_enviados: formData.get('excluir_ja_enviados') === 'on',
+      acoes: acoesDoForm.acoes ?? seq.acoes,
+    }
+
+    // Rascunho já criado (voltou ao passo 1 ou "Continuar" na lista): atualiza em vez de criar outro.
+    const campanhaId = (formData.get('campanha_id') as string) || ''
+    if (campanhaId) {
+      if (!z.string().uuid().safeParse(campanhaId).success) return { error: 'Disparo não encontrado.' }
+      const { data, error } = await supabase
+        .from('campanhas_wa')
+        .update(campos)
+        .eq('id', campanhaId)
+        .eq('conta_id', contaId)
+        .eq('status', 'rascunho')
+        .select('id')
+        .maybeSingle()
+      if (error) {
+        console.error('[disparos] atualizar rascunho falhou', { contaId, campanhaId, error })
+        return { error: 'Não foi possível salvar o disparo. Tente de novo.' }
+      }
+      if (!data) return { error: 'Este disparo não está mais em rascunho e não pode ser editado.' }
+      revalidatePath('/disparos')
+      return { error: null, id: data.id }
+    }
+
     const { data, error } = await supabase
       .from('campanhas_wa')
-      .insert({
-        conta_id: contaId, conexao_id: numero.id, nome, modelo_id: modeloId, status: 'rascunho', passos: seq.passos, fluxo_id: fluxo,
-        registrar_enviados:  formData.get('registrar_enviados') === 'on',
-        excluir_ja_enviados: formData.get('excluir_ja_enviados') === 'on',
-        acoes: acoesDoForm.acoes ?? seq.acoes,
-      })
+      .insert({ conta_id: contaId, status: 'rascunho', ...campos })
       .select('id')
       .single()
 
@@ -128,11 +151,26 @@ export async function adicionarDestinatariosAction(
       status:      'pendente' as const,
     }))
 
-    const { error: insErr } = await supabase
+    // A lista enviada substitui a anterior (rascunho retomado ou envio que falhou e foi refeito).
+    const { error: delErr } = await supabase
       .from('campanha_destinatarios')
-      .insert(destinatarios)
+      .delete()
+      .eq('campanha_id', campanhaId)
+      .eq('conta_id', contaId)
+    if (delErr) {
+      console.error('[disparos] limpar destinatários do rascunho falhou', { contaId, campanhaId, delErr })
+      return { error: 'Não foi possível salvar a lista. Tente de novo.' }
+    }
 
-    if (insErr) return { error: insErr.message }
+    for (let i = 0; i < destinatarios.length; i += LOTE) {
+      const { error: insErr } = await supabase
+        .from('campanha_destinatarios')
+        .insert(destinatarios.slice(i, i + LOTE))
+      if (insErr) {
+        console.error('[disparos] gravar destinatários falhou', { contaId, campanhaId, insErr })
+        return { error: 'Não foi possível salvar a lista. Tente de novo.' }
+      }
+    }
 
     // Atualiza contador
     await supabase
@@ -143,6 +181,39 @@ export async function adicionarDestinatariosAction(
 
     revalidatePath('/disparos')
     return { error: null }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
+  }
+}
+
+/** Destinatários já salvos num rascunho, na ordem — para retomar o disparo de onde parou. */
+export async function destinatariosDoRascunhoAction(campanhaId: string): Promise<{
+  error: string | null; destinatarios?: { celular: string; nome: string | null; cliente_id: string | null }[]
+}> {
+  if (!z.string().uuid().safeParse(campanhaId).success) return { error: 'Disparo não encontrado.' }
+  try {
+    const { supabase, contaId } = await getConta()
+    const { data: campanha, error: campErr } = await supabase
+      .from('campanhas_wa').select('id, status').eq('id', campanhaId).eq('conta_id', contaId).maybeSingle()
+    if (campErr) {
+      console.error('[disparos] leitura do rascunho falhou', { contaId, campanhaId, campErr })
+      return { error: 'Não foi possível abrir o disparo. Tente de novo.' }
+    }
+    if (!campanha) return { error: 'Disparo não encontrado.' }
+    if (campanha.status !== 'rascunho') return { error: 'Este disparo não está mais em rascunho.' }
+
+    const { data, error } = await supabase
+      .from('campanha_destinatarios')
+      .select('celular, nome, cliente_id, ordem')
+      .eq('campanha_id', campanhaId)
+      .eq('conta_id', contaId)
+      .order('ordem', { ascending: true })
+      .range(0, 9999)
+    if (error) {
+      console.error('[disparos] leitura dos destinatários do rascunho falhou', { contaId, campanhaId, error })
+      return { error: 'Não foi possível ler a lista do disparo. Tente de novo.' }
+    }
+    return { error: null, destinatarios: (data ?? []).map(d => ({ celular: d.celular, nome: d.nome, cliente_id: d.cliente_id })) }
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
   }
