@@ -18,7 +18,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => mocks.db.atual }))
 
-import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, salvarListaRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
+import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, reiniciarCampanhaAction, retomarCampanhaAction, salvarListaRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
@@ -250,9 +250,9 @@ describe('continuar disparo em rascunho', () => {
   it('não edita disparo que já saiu do rascunho nem de outra conta', async () => {
     db.linhas('campanhas_wa')[0].status = 'enviando'
     const r1 = await criarCampanhaAction({ error: null }, form({ campanha_id: RASCUNHO, nome: 'X', modelo_id: MODELO, conexao_id: NUMERO }))
-    expect(r1.error).toMatch(/não está mais em rascunho/)
+    expect(r1.error).toMatch(/Pause o envio/)
     const r2 = await criarCampanhaAction({ error: null }, form({ campanha_id: RASCUNHO_OUTRA, nome: 'X', modelo_id: MODELO, conexao_id: NUMERO }))
-    expect(r2.error).toMatch(/não está mais em rascunho/)
+    expect(r2.error).toMatch(/Pause o envio/)
     expect(db.linhas('campanhas_wa')[1]).toMatchObject({ nome: 'Da outra', modelo_id: MODELO_OUTRA })
   })
 
@@ -268,7 +268,7 @@ describe('continuar disparo em rascunho', () => {
     expect(r).toEqual({ error: null, destinatarios: [
       { celular: '5521999990001', nome: 'Maria', cliente_id: null },
       { celular: '5521999990003', nome: 'Pedro', cliente_id: null },
-    ] })
+    ], processados: 0 })
   })
 
   it('salvamento automático: grava a lista no rascunho, aceita lista vazia e não mexe em disparo já enviado', async () => {
@@ -279,7 +279,7 @@ describe('continuar disparo em rascunho', () => {
     expect(db.linhas('campanhas_wa')[0].total_destinatarios).toBe(0)
 
     db.linhas('campanhas_wa')[0].status = 'enviando'
-    expect((await salvarListaRascunhoAction(RASCUNHO, [], [{ nome: 'X', celular: '21999990009' }])).error).toMatch(/rascunho/)
+    expect((await salvarListaRascunhoAction(RASCUNHO, [], [{ nome: 'X', celular: '21999990009' }])).error).toMatch(/Pause o envio/)
     expect((await salvarListaRascunhoAction(RASCUNHO_OUTRA, [], [{ nome: 'X', celular: '21999990009' }])).error).toBe('Campanha não encontrada.')
     expect(db.linhas('campanha_destinatarios')).toEqual([])
   })
@@ -287,7 +287,91 @@ describe('continuar disparo em rascunho', () => {
   it('lista de rascunho de outra conta ou já enviado não abre', async () => {
     expect((await destinatariosDoRascunhoAction(RASCUNHO_OUTRA)).error).toBe('Disparo não encontrado.')
     db.linhas('campanhas_wa')[0].status = 'concluida'
-    expect((await destinatariosDoRascunhoAction(RASCUNHO)).error).toMatch(/não está mais em rascunho/)
+    expect((await destinatariosDoRascunhoAction(RASCUNHO)).error).toMatch(/Pause o envio/)
+  })
+})
+
+describe('editar e reiniciar disparo em andamento', () => {
+  const form = (campos: Record<string, string>) => {
+    const fd = new FormData()
+    Object.entries(campos).forEach(([k, v]) => fd.set(k, v))
+    return fd
+  }
+  const CAMP = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const dest = (ordem: number, celular: string, status: string, extra: Record<string, unknown> = {}) =>
+    ({ id: `d${ordem}`, campanha_id: CAMP, conta_id: CONTA, ordem, celular, nome: `C${ordem}`, cliente_id: null, status, ...extra })
+
+  beforeEach(() => {
+    db.linhas('campanhas_wa').push({
+      id: CAMP, conta_id: CONTA, nome: 'entrevista', status: 'pausada', tipo: 'normal', modelo_id: MODELO_ANTIGO,
+      conexao_id: NUMERO, total_destinatarios: 4, total_enviados: 2, total_falhas: 1, total_pulados: 0, excluir_ja_enviados: true,
+    })
+    db.linhas('campanha_destinatarios').push(
+      dest(0, '5521900000000', 'enviado', { enviado_em: '2026-12-18T10:00:00Z', conexao_id: NUMERO }),
+      dest(1, '5521900000001', 'enviado', { enviado_em: '2026-12-18T10:01:00Z', conexao_id: NUMERO }),
+      dest(2, '5521900000002', 'falhou', { erro: 'x' }),
+      dest(3, '5521900000003', 'pendente'),
+    )
+  })
+
+  it('pausado: troca o número e o modelo sem sair de pausado', async () => {
+    const r = await criarCampanhaAction({ error: null }, form({ campanha_id: CAMP, nome: 'entrevista', modelo_id: MODELO, conexao_id: NUMERO_2 }))
+    expect(r.error).toBeNull()
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ status: 'pausada', conexao_id: NUMERO_2, modelo_id: MODELO, passos: [texto, imagem(CONTA)] })
+  })
+
+  it('pausado: a lista mexe só em quem ainda vai receber; histórico fica e número já processado não volta', async () => {
+    const aberto = await destinatariosDoRascunhoAction(CAMP)
+    expect(aberto).toEqual({ error: null, processados: 3, destinatarios: [{ celular: '5521900000003', nome: 'C3', cliente_id: null }] })
+
+    const r = await adicionarDestinatariosAction(CAMP, [], [
+      { nome: 'Nova', celular: '21911112222' }, { nome: 'Já recebeu', celular: '21900000000' },
+    ])
+    expect(r.error).toBeNull()
+    expect(db.linhas('campanha_destinatarios').map(d => [d.ordem, d.celular, d.status])).toEqual([
+      [0, '5521900000000', 'enviado'], [1, '5521900000001', 'enviado'], [2, '5521900000002', 'falhou'],
+      [3, '5521911112222', 'pendente'],
+    ])
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({ status: 'pausada', total_destinatarios: 4 })
+  })
+
+  it('em andamento não edita: precisa pausar', async () => {
+    db.linhas('campanhas_wa')[0].status = 'enviando'
+    expect((await criarCampanhaAction({ error: null }, form({ campanha_id: CAMP, nome: 'x', modelo_id: MODELO, conexao_id: NUMERO_2 }))).error).toMatch(/Pause/)
+    expect((await salvarListaRascunhoAction(CAMP, [], [])).error).toMatch(/Pause/)
+    expect(db.linhas('campanha_destinatarios')).toHaveLength(4)
+  })
+
+  it('reiniciar: todos voltam para a fila, totais zeram, desliga "não enviar para quem já recebeu" e começa a enviar', async () => {
+    expect((await reiniciarCampanhaAction(CAMP)).error).toBeNull()
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({
+      status: 'enviando', total_enviados: 0, total_falhas: 0, total_pulados: 0, excluir_ja_enviados: false, concluido_em: null,
+    })
+    expect(db.linhas('campanha_destinatarios').map(d => [d.status, d.enviado_em, d.erro, d.conexao_id])).toEqual(
+      Array(4).fill(['pendente', null, null, null]))
+  })
+
+  it('reiniciar: concluído pode; em andamento, de outra conta ou com número desconectado não', async () => {
+    db.linhas('campanhas_wa')[0].status = 'enviando'
+    expect((await reiniciarCampanhaAction(CAMP)).error).toMatch(/Pause/)
+    db.linhas('campanhas_wa')[0].status = 'concluida'
+    db.linhas('conexoes')[0].status = 'desconectado'
+    expect((await reiniciarCampanhaAction(CAMP)).error).toMatch(/não está conectado/)
+    expect(db.linhas('campanha_destinatarios')[0].status).toBe('enviado')
+    db.linhas('conexoes')[0].status = 'conectado'
+    expect((await reiniciarCampanhaAction(CAMP)).error).toBeNull()
+
+    db.linhas('campanhas_wa').push({ id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', conta_id: OUTRA, status: 'pausada', total_destinatarios: 1, conexao_id: NUMERO_OUTRA })
+    expect((await reiniciarCampanhaAction('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).error).toBe('Campanha não encontrada.')
+  })
+
+  it('retomar confere se o WhatsApp do disparo está conectado', async () => {
+    db.linhas('conexoes')[0].status = 'desconectado'
+    expect((await retomarCampanhaAction(CAMP)).error).toMatch(/não está conectado/)
+    expect(db.linhas('campanhas_wa')[0].status).toBe('pausada')
+    db.linhas('conexoes')[0].status = 'conectado'
+    expect((await retomarCampanhaAction(CAMP)).error).toBeNull()
+    expect(db.linhas('campanhas_wa')[0].status).toBe('enviando')
   })
 })
 

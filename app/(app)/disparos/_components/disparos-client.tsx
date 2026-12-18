@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart, UserPlus, X, Pencil } from 'lucide-react'
+import { Send, Plus, XCircle, CheckCircle, Clock, AlertCircle, Users, Loader2, Pause, Play, SkipForward, TrendingUp, FileBarChart, UserPlus, X, Pencil, RotateCcw } from 'lucide-react'
 import { normalizarCelular } from '@/lib/disparo/progressivo'
 import { formatarCelular } from '@/lib/validations/celular'
 import {
   criarCampanhaAction, adicionarDestinatariosAction, enviarCampanhaAction,
   cancelarCampanhaAction, pausarCampanhaAction, retomarCampanhaAction, destinatariosDoRascunhoAction,
-  salvarListaRascunhoAction,
+  salvarListaRascunhoAction, reiniciarCampanhaAction,
 } from '../_actions'
 import { dataSP, quotaDoDia } from '@/lib/disparo/progressivo'
 import { ProgressivoForm } from './progressivo-form'
@@ -107,7 +107,7 @@ function ModalNovaCampanha({
   clientes: Cliente[]
   fluxos: FluxoDisparo[]
   numeros: NumeroWhatsApp[]
-  /** Disparo normal em rascunho para continuar de onde parou (tudo preenchido, editável). */
+  /** Disparo normal em rascunho (continuar de onde parou) ou pausado (editar): tudo preenchido, editável. */
   rascunho?: Campanha
   onFechar: () => void
 }) {
@@ -115,6 +115,9 @@ function ModalNovaCampanha({
   const [step, setStep]                 = useState<'tipo' | 1 | 2 | 'progressivo'>(rascunho ? 1 : 'tipo')
   const [campanhaId, setCampanhaId]     = useState<string | null>(rascunho?.id ?? null)
   const [carregandoLista, setCarregandoLista] = useState(!!rascunho && rascunho.total_destinatarios > 0)
+  const pausada = rascunho?.status === 'pausada'
+  const [processados, setProcessados] = useState(0)
+  const [retomada, setRetomada]       = useState(false)
   const [criandoErr, setCriandoErr]     = useState<string | null>(null)
   const [criando, setCriando]           = useState(false)
   const [selecionados, setSelecionados] = useState<Set<string>>(new Set())
@@ -185,6 +188,7 @@ function ModalNovaCampanha({
       chegou = true
       setCarregandoLista(false)
       if (r.error) { setCriandoErr(r.error); return }
+      setProcessados(r.processados ?? 0)
       const marcados = new Set<string>()
       const soltos: { nome: string; celular: string }[] = []
       for (const d of r.destinatarios ?? []) {
@@ -254,16 +258,25 @@ function ModalNovaCampanha({
     await filaSalvar.current
     const r1 = await adicionarDestinatariosAction(campanhaId, [...selecionados], avulsos)
     if (r1.error) { setEnviando(false); setCriandoErr(r1.error); return }
+    if (pausada) {
+      const r3 = await retomarCampanhaAction(campanhaId)
+      setEnviando(false)
+      if (r3.error) { setCriandoErr(r3.error); return }
+      setRetomada(true)
+      setEnviada(true)
+      return
+    }
     const r2 = await enviarCampanhaAction(campanhaId)
     setEnviando(false)
     if (r2.error) { setCriandoErr(r2.error); return }
     setEnviada(true)
   }
 
-  const titulo = enviada ? 'Disparo iniciado'
+  const titulo = enviada ? (retomada ? 'Disparo retomado' : 'Disparo iniciado')
     : step === 'tipo' ? 'Novo disparo'
     : step === 'progressivo' ? 'Disparo progressivo'
-    : step === 1 ? (rascunho ? 'Continuar disparo' : 'Nova campanha') : 'Selecionar destinatários'
+    : step === 1 ? (pausada ? 'Editar disparo' : rascunho ? 'Continuar disparo' : 'Nova campanha')
+    : pausada ? 'Quem ainda vai receber' : 'Selecionar destinatários'
 
   return (
     <div
@@ -287,7 +300,7 @@ function ModalNovaCampanha({
           <div className="space-y-4 p-8 text-center" style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom, 0px))' }}>
             <CheckCircle className="mx-auto h-12 w-12 text-green-500" />
             <div>
-              <p className="text-lg font-semibold text-foreground">Disparo na fila de envio</p>
+              <p className="text-lg font-semibold text-foreground">{retomada ? 'Envio retomado com as alterações' : 'Disparo na fila de envio'}</p>
               <p className="mt-1 text-sm text-muted-foreground">
                 As mensagens saem aos poucos, no ritmo seguro — acompanhe o progresso na lista de disparos.
               </p>
@@ -465,6 +478,11 @@ function ModalNovaCampanha({
                 {salvamento === 'erro' && ' · não foi possível salvar a lista, tente de novo'}
               </span>
             </p>
+            {pausada && processados > 0 && (
+              <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                <span className="tabular-nums">{processados}</span> contato{processados === 1 ? '' : 's'} já {processados === 1 ? 'foi processado' : 'foram processados'} (enviados, falhas ou pulados) e {processados === 1 ? 'fica' : 'ficam'} no histórico. Abaixo está só quem ainda vai receber. Para mandar de novo para todos, use Reiniciar na lista de disparos.
+              </p>
+            )}
             {carregandoLista && (
               <p className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> Trazendo a lista que você já tinha escolhido…
@@ -505,13 +523,24 @@ function ModalNovaCampanha({
               >
                 ← Voltar
               </button>
+              {pausada && (
+                <button
+                  onClick={() => void fechar()}
+                  disabled={enviando}
+                  className="rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent disabled:opacity-50"
+                >
+                  Salvar pausado
+                </button>
+              )}
               <button
                 onClick={handleEnviar}
                 disabled={totalDestinatarios === 0 || enviando || carregandoLista}
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50"
               >
                 {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                {enviando ? `Enviando para ${totalDestinatarios}…` : `Enviar para ${totalDestinatarios}`}
+                {pausada
+                  ? (enviando ? 'Retomando…' : `Salvar e retomar (${totalDestinatarios})`)
+                  : (enviando ? `Enviando para ${totalDestinatarios}…` : `Enviar para ${totalDestinatarios}`)}
               </button>
             </div>
           </div>
@@ -766,14 +795,28 @@ export function DisparosClient({
 
                     {/* Ações */}
                     <div className="flex shrink-0 gap-2">
-                      {c.status === 'rascunho' && c.tipo === 'normal' && (
+                      {(c.status === 'rascunho' || c.status === 'pausada') && c.tipo === 'normal' && (
                         <button
                           onClick={() => setContinuar(c)}
-                          aria-label={`Continuar ${c.nome}`}
-                          className="flex items-center gap-1 rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition hover:opacity-90"
+                          aria-label={`${c.status === 'rascunho' ? 'Continuar' : 'Editar'} ${c.nome}`}
+                          className={c.status === 'rascunho'
+                            ? 'flex items-center gap-1 rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition hover:opacity-90'
+                            : 'flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-xs text-foreground transition hover:border-primary'}
                         >
                           <Pencil className="h-3.5 w-3.5" />
-                          <span>Continuar</span>
+                          <span className={c.status === 'rascunho' ? '' : 'hidden sm:inline'}>{c.status === 'rascunho' ? 'Continuar' : 'Editar'}</span>
+                        </button>
+                      )}
+                      {['pausada', 'concluida', 'cancelada'].includes(c.status) && c.total_destinatarios > 0 && (
+                        <button
+                          onClick={() => executar(c.id, reiniciarCampanhaAction,
+                            `Reiniciar "${c.nome}"? Todos os ${c.total_destinatarios} contatos voltam para a fila e recebem de novo do começo, inclusive quem já recebeu. O envio começa na hora.`)}
+                          disabled={ocupado === c.id}
+                          aria-label={`Reiniciar ${c.nome}`}
+                          className="flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-xs text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Reiniciar</span>
                         </button>
                       )}
                       {(c.status === 'concluida' || c.status === 'cancelada') && (

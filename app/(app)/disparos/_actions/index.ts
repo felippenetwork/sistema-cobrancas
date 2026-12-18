@@ -45,7 +45,8 @@ export async function criarCampanhaAction(
       acoes: acoesDoForm.acoes ?? seq.acoes,
     }
 
-    // Rascunho já criado (voltou ao passo 1 ou "Continuar" na lista): atualiza em vez de criar outro.
+    // Disparo já criado — rascunho ("Continuar", ou voltou ao passo 1) ou normal pausado ("Editar"):
+    // atualiza em vez de criar outro. Em andamento precisa pausar antes (o envio não mexe no pausado).
     const campanhaId = (formData.get('campanha_id') as string) || ''
     if (campanhaId) {
       if (!z.string().uuid().safeParse(campanhaId).success) return { error: 'Disparo não encontrado.' }
@@ -54,14 +55,15 @@ export async function criarCampanhaAction(
         .update(campos)
         .eq('id', campanhaId)
         .eq('conta_id', contaId)
-        .eq('status', 'rascunho')
+        .in('status', STATUS_EDITAVEIS)
+        .neq('tipo', 'progressivo')
         .select('id')
         .maybeSingle()
       if (error) {
-        console.error('[disparos] atualizar rascunho falhou', { contaId, campanhaId, error })
+        console.error('[disparos] atualizar disparo falhou', { contaId, campanhaId, error })
         return { error: 'Não foi possível salvar o disparo. Tente de novo.' }
       }
-      if (!data) return { error: 'Este disparo não está mais em rascunho e não pode ser editado.' }
+      if (!data) return { error: MSG_NAO_EDITAVEL }
       revalidatePath('/disparos')
       return { error: null, id: data.id }
     }
@@ -80,6 +82,10 @@ export async function criarCampanhaAction(
     return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
   }
 }
+
+/** Disparo normal só é editado em rascunho ou pausado: o envio automático não mexe nesses. */
+const STATUS_EDITAVEIS = ['rascunho', 'pausada'] as const
+const MSG_NAO_EDITAVEL = 'Este disparo não pode ser editado agora. Pause o envio antes de editar.'
 
 const schemaAvulsos = z.array(z.object({
   nome:    z.string().trim().max(80, 'O nome pode ter no máximo 80 letras.'),
@@ -135,21 +141,41 @@ async function gravarLista(
     // Valida que a campanha pertence à conta
     const { data: campanha } = await supabase
       .from('campanhas_wa')
-      .select('id, status')
+      .select('id, status, tipo')
       .eq('id', campanhaId)
       .eq('conta_id', contaId)
       .maybeSingle()
 
     if (!campanha) return { error: 'Campanha não encontrada.' }
-    if (campanha.status !== 'rascunho') return { error: 'Só é possível editar campanhas em rascunho.' }
+    if (!(STATUS_EDITAVEIS as readonly string[]).includes(campanha.status) || campanha.tipo === 'progressivo') return { error: MSG_NAO_EDITAVEL }
+    const pausada = campanha.status === 'pausada'
+
+    // Pausado: quem já recebeu, falhou ou foi pulado fica no histórico; a lista enviada é só de quem
+    // ainda vai receber (número que já foi processado não entra de novo — para isso, "Reiniciar").
+    let processados: { celular: string; ordem: number | null }[] = []
+    if (pausada) {
+      const { data, error } = await supabase
+        .from('campanha_destinatarios')
+        .select('celular, ordem')
+        .eq('campanha_id', campanhaId)
+        .eq('conta_id', contaId)
+        .neq('status', 'pendente')
+        .range(0, 9999)
+      if (error) {
+        console.error('[disparos] leitura do histórico do disparo falhou', { contaId, campanhaId, error })
+        return { error: 'Não foi possível ler o disparo. Tente de novo.' }
+      }
+      processados = data ?? []
+    }
+    const jaProcessado = new Set(processados.map(p => p.celular))
 
     // Busca clientes por celular para vincular cliente_id
     const celularesUnicos = [...new Set([
       ...celulares.map(c => c.replace(/\D/g, '').trim()).filter(Boolean),
       ...nomeAvulso.keys(),
-    ])]
+    ])].filter(c => !jaProcessado.has(c))
     if (!celularesUnicos.length && !rascunho) return { error: 'Escolha pelo menos um destinatário.' }
-    if (celularesUnicos.length > 10_000) return { error: 'O disparo pode ter no máximo 10.000 números.' }
+    if (celularesUnicos.length + processados.length > 10_000) return { error: 'O disparo pode ter no máximo 10.000 números.' }
 
     const clienteMap = new Map<string, { id: string; celular: string; nome: string | null }>()
     for (let i = 0; i < celularesUnicos.length; i += LOTE) {
@@ -165,22 +191,25 @@ async function gravarLista(
       for (const c of clientes ?? []) clienteMap.set(c.celular, c)
     }
 
-    const destinatarios = celularesUnicos.map((celular, ordem) => ({
+    const inicioOrdem = processados.reduce((m, p) => Math.max(m, (p.ordem ?? 0) + 1), 0)
+    const destinatarios = celularesUnicos.map((celular, i) => ({
       campanha_id: campanhaId,
       conta_id:    contaId,
       celular,
-      ordem,
+      ordem:       inicioOrdem + i,
       nome:        nomeAvulso.get(celular) ?? clienteMap.get(celular)?.nome ?? null,
       cliente_id:  clienteMap.get(celular)?.id ?? null,
       status:      'pendente' as const,
     }))
 
-    // A lista enviada substitui a anterior (rascunho retomado ou envio que falhou e foi refeito).
-    const { error: delErr } = await supabase
+    // A lista enviada substitui a anterior (no pausado, só a parte de quem ainda não recebeu).
+    let apagar = supabase
       .from('campanha_destinatarios')
       .delete()
       .eq('campanha_id', campanhaId)
       .eq('conta_id', contaId)
+    if (pausada) apagar = apagar.eq('status', 'pendente')
+    const { error: delErr } = await apagar
     if (delErr) {
       console.error('[disparos] limpar destinatários do rascunho falhou', { contaId, campanhaId, delErr })
       return { error: 'Não foi possível salvar a lista. Tente de novo.' }
@@ -199,7 +228,7 @@ async function gravarLista(
     // Atualiza contador
     await supabase
       .from('campanhas_wa')
-      .update({ total_destinatarios: celularesUnicos.length })
+      .update({ total_destinatarios: celularesUnicos.length + processados.length })
       .eq('id', campanhaId)
       .eq('conta_id', contaId)
 
@@ -211,25 +240,28 @@ async function gravarLista(
   }
 }
 
-/** Destinatários já salvos num rascunho, na ordem — para retomar o disparo de onde parou. */
+/**
+ * Lista de um disparo aberto para editar (rascunho ou normal pausado), na ordem: quem ainda vai
+ * receber, mais quantos já foram processados (enviados, falhas, pulados — esses ficam no histórico).
+ */
 export async function destinatariosDoRascunhoAction(campanhaId: string): Promise<{
-  error: string | null; destinatarios?: { celular: string; nome: string | null; cliente_id: string | null }[]
+  error: string | null; destinatarios?: { celular: string; nome: string | null; cliente_id: string | null }[]; processados?: number
 }> {
   if (!z.string().uuid().safeParse(campanhaId).success) return { error: 'Disparo não encontrado.' }
   try {
     const { supabase, contaId } = await getConta()
     const { data: campanha, error: campErr } = await supabase
-      .from('campanhas_wa').select('id, status').eq('id', campanhaId).eq('conta_id', contaId).maybeSingle()
+      .from('campanhas_wa').select('id, status, tipo').eq('id', campanhaId).eq('conta_id', contaId).maybeSingle()
     if (campErr) {
       console.error('[disparos] leitura do rascunho falhou', { contaId, campanhaId, campErr })
       return { error: 'Não foi possível abrir o disparo. Tente de novo.' }
     }
     if (!campanha) return { error: 'Disparo não encontrado.' }
-    if (campanha.status !== 'rascunho') return { error: 'Este disparo não está mais em rascunho.' }
+    if (!(STATUS_EDITAVEIS as readonly string[]).includes(campanha.status) || campanha.tipo === 'progressivo') return { error: MSG_NAO_EDITAVEL }
 
     const { data, error } = await supabase
       .from('campanha_destinatarios')
-      .select('celular, nome, cliente_id, ordem')
+      .select('celular, nome, cliente_id, ordem, status')
       .eq('campanha_id', campanhaId)
       .eq('conta_id', contaId)
       .order('ordem', { ascending: true })
@@ -238,7 +270,12 @@ export async function destinatariosDoRascunhoAction(campanhaId: string): Promise
       console.error('[disparos] leitura dos destinatários do rascunho falhou', { contaId, campanhaId, error })
       return { error: 'Não foi possível ler a lista do disparo. Tente de novo.' }
     }
-    return { error: null, destinatarios: (data ?? []).map(d => ({ celular: d.celular, nome: d.nome, cliente_id: d.cliente_id })) }
+    const linhas = data ?? []
+    return {
+      error: null,
+      destinatarios: linhas.filter(d => d.status === 'pendente').map(d => ({ celular: d.celular, nome: d.nome, cliente_id: d.cliente_id })),
+      processados: linhas.filter(d => d.status !== 'pendente').length,
+    }
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
   }
@@ -570,8 +607,96 @@ export async function pausarCampanhaAction(campanhaId: string): Promise<Result> 
 }
 
 export async function retomarCampanhaAction(campanhaId: string): Promise<Result> {
+  if (!z.string().uuid().safeParse(campanhaId).success) return { error: 'Campanha inválida.' }
+  try {
+    const { supabase, contaId } = await getConta()
+    const semConexao = await conexaoParaRetomar(supabase, contaId, campanhaId)
+    if (semConexao) return { error: semConexao }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
+  }
   return mudarStatus(campanhaId, ['pausada'], 'enviando')
 }
+
+/** Antes de voltar a enviar: o(s) número(s) do disparo precisam estar conectados. null = pode seguir. */
+async function conexaoParaRetomar(supabase: Supabase, contaId: string, campanhaId: string): Promise<string | null> {
+  const { data: c, error } = await supabase
+    .from('campanhas_wa').select('tipo, conexao_id, conexao_ids').eq('id', campanhaId).eq('conta_id', contaId).maybeSingle()
+  if (error) {
+    console.error('[disparos] leitura do disparo para retomar falhou', { contaId, campanhaId, error })
+    return 'Não foi possível ler o disparo. Tente de novo.'
+  }
+  if (!c) return 'Campanha não encontrada.'
+  if (c.tipo === 'progressivo') {
+    const r = await numerosEscolhidos(supabase, contaId, c.conexao_ids?.length ? c.conexao_ids : c.conexao_id ? [c.conexao_id] : [])
+    return 'erro' in r ? r.erro : null
+  }
+  return numeroConectado(supabase, contaId, c.conexao_id)
+}
+
+/**
+ * Reiniciar: TODOS os contatos voltam para a fila e recebem de novo do começo, inclusive quem já
+ * recebeu (por isso "Não enviar para quem já recebeu" é desligado neste disparo). Pausado,
+ * concluído ou cancelado; em andamento precisa pausar antes. Começa a enviar na hora.
+ */
+export async function reiniciarCampanhaAction(campanhaId: string): Promise<Result> {
+  if (!z.string().uuid().safeParse(campanhaId).success) return { error: 'Campanha inválida.' }
+  try {
+    const { supabase, contaId } = await getConta()
+    const { data: c, error } = await supabase
+      .from('campanhas_wa').select('id, status, total_destinatarios').eq('id', campanhaId).eq('conta_id', contaId).maybeSingle()
+    if (error) {
+      console.error('[disparos] leitura do disparo para reiniciar falhou', { contaId, campanhaId, error })
+      return { error: 'Não foi possível ler o disparo. Tente de novo.' }
+    }
+    if (!c) return { error: 'Campanha não encontrada.' }
+    if (!(STATUS_REINICIAVEIS as readonly string[]).includes(c.status)) return { error: 'Pause o disparo antes de reiniciar.' }
+    if (!c.total_destinatarios) return { error: 'Este disparo não tem contatos.' }
+    const semConexao = await conexaoParaRetomar(supabase, contaId, campanhaId)
+    if (semConexao) return { error: semConexao }
+
+    // Trava o disparo em "pausada" enquanto a lista volta para a fila (nada é enviado no meio).
+    const { data: travou, error: travErr } = await supabase
+      .from('campanhas_wa').update({ status: 'pausada' })
+      .eq('id', campanhaId).eq('conta_id', contaId).in('status', STATUS_REINICIAVEIS).select('id').maybeSingle()
+    if (travErr || !travou) {
+      if (travErr) console.error('[disparos] travar para reiniciar falhou', { contaId, campanhaId, travErr })
+      return { error: 'Não foi possível reiniciar o disparo. Tente de novo.' }
+    }
+
+    const { error: listaErr } = await supabase
+      .from('campanha_destinatarios')
+      .update({ status: 'pendente', enviado_em: null, erro: null, aviso: null, agendado_para: null, conexao_id: null })
+      .eq('campanha_id', campanhaId)
+      .eq('conta_id', contaId)
+    if (listaErr) {
+      console.error('[disparos] voltar lista para a fila falhou', { contaId, campanhaId, listaErr })
+      return { error: 'Não foi possível reiniciar a lista. O disparo ficou pausado — tente de novo.' }
+    }
+
+    const { error: iniErr } = await supabase
+      .from('campanhas_wa')
+      .update({
+        status: 'enviando', iniciado_em: new Date().toISOString(), concluido_em: null,
+        total_enviados: 0, total_falhas: 0, total_pulados: 0, excluir_ja_enviados: false,
+        prog_dia: 0, prog_planejado_em: null,
+      })
+      .eq('id', campanhaId)
+      .eq('conta_id', contaId)
+      .eq('status', 'pausada')
+    if (iniErr) {
+      console.error('[disparos] iniciar reinício falhou', { contaId, campanhaId, iniErr })
+      return { error: 'A lista voltou para a fila, mas o envio não começou. Clique em Retomar.' }
+    }
+
+    revalidatePath('/disparos')
+    return { error: null }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
+  }
+}
+
+const STATUS_REINICIAVEIS = ['pausada', 'concluida', 'cancelada'] as const
 
 export async function cancelarCampanhaAction(campanhaId: string): Promise<Result> {
   return mudarStatus(campanhaId, ['rascunho', 'agendada', 'enviando', 'pausada'], 'cancelada')
