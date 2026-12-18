@@ -22,7 +22,7 @@ export default async function AgendamentosPage() {
     supabase.from('envios_agendados').select('id, cliente_id, conexao_id, celular, nome, passos, agendado_para, status, erro, aviso, enviado_em, clientes(nome, sobrenome)')
       .eq('conta_id', contaId).order('agendado_para', { ascending: false }).limit(200),
     // Mensagens avulsas da tela antiga (só clientes, só texto) — continuam saindo pelo cron.
-    supabase.from('notificacoes_enviadas').select('id, status, mensagem_final, agendado_para, enviado_em, clientes(nome, sobrenome, celular)')
+    supabase.from('notificacoes_enviadas').select('id, cliente_id, status, mensagem_final, agendado_para, enviado_em, clientes(nome, sobrenome, celular)')
       .eq('conta_id', contaId).eq('tipo', 'agendada').eq('canal', 'whatsapp').order('agendado_para', { ascending: false }).limit(100),
   ])
 
@@ -46,8 +46,8 @@ export default async function AgendamentosPage() {
         id: e.id, antigo: false, celular: e.celular, nome: nomeCompleto(cliente) ?? e.nome, conexaoId: e.conexao_id,
         resumo: passos.success ? resumoDosPassos(passos.data) : '',
         agendado_para: e.agendado_para, status: e.status, erro: e.erro, aviso: e.aviso, enviado_em: e.enviado_em,
-        // Só o que ainda não saiu pode ser editado.
-        edicao: e.status === 'pendente' && passos.success
+        // Pendente: editar. Falhou/cancelado: reagendar. Enviado: "Agendar de novo" (cria outro).
+        edicao: passos.success
           ? { clienteId: e.cliente_id, celular: e.celular, nome: e.nome, passos: passos.data, conexaoId: e.conexao_id }
           : null,
       }
@@ -56,10 +56,18 @@ export default async function AgendamentosPage() {
       const cliente = a.clientes as unknown as { nome: string | null; sobrenome: string | null; celular: string | null } | null
       const status = a.status === 'fila' || a.status === 'processando' ? 'pendente' as const
         : a.status === 'enviado' ? 'enviado' as const : a.status === 'falhou' ? 'falhou' as const : 'cancelado' as const
+      // Antigo vira agendamento novo ao editar: a mensagem entra como uma caixinha de texto.
+      const texto = (a.mensagem_final ?? '').trim()
       return {
         id: a.id, antigo: true, celular: cliente?.celular ?? '', nome: nomeCompleto(cliente), conexaoId: principal,
         resumo: a.mensagem_final ?? '', agendado_para: a.agendado_para as string, status,
-        erro: null, aviso: null, enviado_em: a.enviado_em, edicao: null,
+        erro: null, aviso: null, enviado_em: a.enviado_em,
+        edicao: texto && a.status !== 'processando'
+          ? {
+              clienteId: a.cliente_id, celular: cliente?.celular ?? '', nome: nomeCompleto(cliente),
+              passos: [{ tipo: 'texto' as const, texto: texto.slice(0, 4000), variacoes: [], digitacao_seg: 10 }], conexaoId: principal,
+            }
+          : null,
       }
     }),
   ].sort((a, b) => b.agendado_para.localeCompare(a.agendado_para))

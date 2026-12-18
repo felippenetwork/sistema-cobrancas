@@ -20,7 +20,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => mocks.db.atual }))
 
-import { atualizarEnvioAgendadoAction, cancelarEnvioAgendadoAction, criarEnvioAgendadoAction } from '@/app/(app)/agendamentos/_actions/agendamentos'
+import { atualizarEnvioAgendadoAction, cancelarEnvioAgendadoAction, criarEnvioAgendadoAction, substituirAgendamentoAntigoAction } from '@/app/(app)/agendamentos/_actions/agendamentos'
 
 const texto = { tipo: 'texto' as const, texto: '{{periododia}}, {{nome}}! Como combinamos.', variacoes: [], digitacao_seg: 10 }
 const quando = { data: '2026-10-29', hora: '15:30', conexaoId: NUMERO }
@@ -35,6 +35,7 @@ beforeEach(() => {
       { id: CLIENTE_OUTRA, conta_id: OUTRA, nome: 'Outro', celular: '5521911112222', deleted_at: null },
     ],
     envios_agendados: [],
+    notificacoes_enviadas: [],
     conexoes: conexoes(),
   })
   mocks.db.atual = db.cliente()
@@ -127,6 +128,18 @@ describe('editar', () => {
     expect(linha(DA_OUTRA)).toMatchObject(antes)
   })
 
+  it('reagendar: envio que não saiu ou foi cancelado volta a ficar pendente no novo horário', async () => {
+    db.linhas('envios_agendados').push(
+      { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', conta_id: CONTA, ...antes, status: 'falhou', erro: 'WhatsApp desconectado', enviado_em: null },
+      { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', conta_id: CONTA, ...antes, status: 'cancelado' },
+    )
+    const entrada = { destino: { tipo: 'numero' as const, celular: '21999990001', nome: 'Maria' }, passos: [texto], data: '2026-10-30', hora: '09:00', conexaoId: NUMERO }
+    for (const id of ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']) {
+      expect((await atualizarEnvioAgendadoAction(id, entrada)).error).toBeNull()
+      expect(linha(id)).toMatchObject({ status: 'pendente', erro: null, aviso: null, enviado_em: null, agendado_para: '2026-10-30T12:00:00.000Z' })
+    }
+  })
+
   it('as mesmas regras do agendar: horário passado é recusado e nada muda', async () => {
     const r = await atualizarEnvioAgendadoAction(AG, { destino: { tipo: 'numero', celular: '21999990001', nome: 'Maria' }, passos: [texto], data: '2026-10-29', hora: '09:00', conexaoId: NUMERO })
     expect(r.error).toMatch(/ainda não passou/)
@@ -148,5 +161,44 @@ describe('cancelar', () => {
     expect((await cancelarEnvioAgendadoAction('66666666-6666-4666-8666-666666666666')).error).toMatch(/já saiu/)
     expect((await cancelarEnvioAgendadoAction('77777777-7777-4777-8777-777777777777')).error).toMatch(/já saiu/)
     expect(db.linhas('envios_agendados').map(l => l.status)).toEqual(['cancelado', 'enviado', 'pendente'])
+  })
+})
+
+describe('editar agendamento antigo (vira agendamento novo)', () => {
+  const ANTIGO = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const entrada = { destino: { tipo: 'cliente' as const, clienteId: CLIENTE }, passos: [texto], data: '2026-10-30', hora: '09:00', conexaoId: NUMERO }
+
+  beforeEach(() => {
+    db.linhas('notificacoes_enviadas').push(
+      { id: ANTIGO, conta_id: CONTA, cliente_id: CLIENTE, tipo: 'agendada', canal: 'whatsapp', status: 'fila', mensagem_final: 'Oi João' },
+    )
+  })
+
+  it('na fila: cancela o antigo e cria o novo — só sai uma mensagem', async () => {
+    const r = await substituirAgendamentoAntigoAction(ANTIGO, entrada)
+    expect(r.error).toBeNull()
+    expect(db.linhas('notificacoes_enviadas')[0].status).toBe('cancelado')
+    expect(db.linhas('envios_agendados')).toHaveLength(1)
+    expect(db.linhas('envios_agendados')[0]).toMatchObject({ conta_id: CONTA, cliente_id: CLIENTE, conexao_id: NUMERO, passos: [texto] })
+  })
+
+  it('dados inválidos: nada muda (o antigo continua na fila)', async () => {
+    const r = await substituirAgendamentoAntigoAction(ANTIGO, { ...entrada, hora: '08:00', data: '2026-10-29' })
+    expect(r.error).toMatch(/ainda não passou/)
+    expect(db.linhas('notificacoes_enviadas')[0].status).toBe('fila')
+    expect(db.linhas('envios_agendados')).toEqual([])
+  })
+
+  it('já enviado: o antigo fica no histórico e o novo é criado; saindo agora ou de outra conta: recusa', async () => {
+    db.linhas('notificacoes_enviadas')[0].status = 'enviado'
+    expect((await substituirAgendamentoAntigoAction(ANTIGO, entrada)).error).toBeNull()
+    expect(db.linhas('notificacoes_enviadas')[0].status).toBe('enviado')
+    expect(db.linhas('envios_agendados')).toHaveLength(1)
+
+    db.linhas('notificacoes_enviadas')[0].status = 'processando'
+    expect((await substituirAgendamentoAntigoAction(ANTIGO, entrada)).error).toMatch(/saindo agora/)
+    db.linhas('notificacoes_enviadas')[0].conta_id = OUTRA
+    expect((await substituirAgendamentoAntigoAction(ANTIGO, entrada)).error).toBe('Agendamento não encontrado.')
+    expect(db.linhas('envios_agendados')).toHaveLength(1)
   })
 })

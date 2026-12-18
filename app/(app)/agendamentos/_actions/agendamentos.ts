@@ -103,8 +103,10 @@ export async function criarEnvioAgendadoAction(input: AgendamentoEntrada): Promi
 }
 
 /**
- * Edita pessoa, dia, hora e mensagem de um envio que ainda não saiu. Só grava se continuar
- * pendente: se o cron levou o envio nesse meio-tempo, responde que já saiu.
+ * Edita pessoa, dia, hora e mensagem de um envio que ainda não saiu — ou reagenda um que não saiu
+ * (falhou) ou foi cancelado: volta a ficar pendente no novo horário. Envio que já saiu não muda
+ * (a tela oferece "Agendar de novo", que cria outro). Se o cron levou o envio nesse meio-tempo,
+ * responde que já saiu.
  */
 export async function atualizarEnvioAgendadoAction(id: string, input: AgendamentoEntrada): Promise<Result> {
   if (!z.string().uuid().safeParse(id).success) return { error: 'Agendamento inválido.' }
@@ -115,17 +117,17 @@ export async function atualizarEnvioAgendadoAction(id: string, input: Agendament
 
     const { data, error } = await supabase
       .from('envios_agendados')
-      .update({ ...colunas, erro: null, aviso: null })
+      .update({ ...colunas, status: 'pendente', erro: null, aviso: null, enviado_em: null })
       .eq('id', id)
       .eq('conta_id', contaId)
-      .eq('status', 'pendente')
+      .in('status', ['pendente', 'falhou', 'cancelado'])
       .select('id')
       .maybeSingle()
     if (error) {
       console.error('[agendamentos] editar falhou', { contaId, id, error })
       return { error: 'Não foi possível salvar. Tente de novo.' }
     }
-    if (!data) return { error: 'Este envio já saiu ou foi cancelado, por isso não dá mais para editar.' }
+    if (!data) return { error: 'Este envio já saiu, por isso não dá mais para editar. Use "Agendar de novo".' }
     revalidatePath('/agendamentos')
     return { error: null, id }
   } catch (e) {
@@ -158,7 +160,68 @@ export async function cancelarEnvioAgendadoAction(id: string): Promise<Result> {
   }
 }
 
-/** Agendamento antigo (mensagem avulsa em notificacoes_enviadas): só cancelar. */
+/**
+ * Editar um agendamento ANTIGO (mensagem avulsa em notificacoes_enviadas): vira um agendamento
+ * novo (envios_agendados, com caixinhas e número escolhido). Se o antigo ainda estava na fila, ele
+ * é cancelado — nunca saem os dois; se a criação do novo falhar, o antigo volta para a fila.
+ * Antigo que já saiu, falhou ou foi cancelado fica no histórico como está.
+ */
+export async function substituirAgendamentoAntigoAction(antigoId: string, input: AgendamentoEntrada): Promise<Result> {
+  if (!z.string().uuid().safeParse(antigoId).success) return { error: 'Agendamento inválido.' }
+  try {
+    const { supabase, contaId } = await getConta()
+    const colunas = await colunasDoAgendamento(input, supabase, contaId)
+    if ('erro' in colunas) return { error: colunas.erro }
+
+    // notificacoes_enviadas não tem policy de UPDATE: service role, escopado por conta_id.
+    const admin = createAdminClient()
+    const { data: antigo, error: lerErr } = await admin
+      .from('notificacoes_enviadas').select('id, status')
+      .eq('id', antigoId).eq('conta_id', contaId).eq('tipo', 'agendada').maybeSingle()
+    if (lerErr) {
+      console.error('[agendamentos] leitura do antigo falhou', { contaId, antigoId, lerErr })
+      return { error: 'Não foi possível ler o agendamento. Tente de novo.' }
+    }
+    if (!antigo) return { error: 'Agendamento não encontrado.' }
+    if (antigo.status === 'processando') return { error: 'Este envio está saindo agora. Aguarde um minuto e confira.' }
+
+    let cancelouAntigo = false
+    if (antigo.status === 'fila') {
+      const { data: cancelado, error: cancErr } = await admin
+        .from('notificacoes_enviadas').update({ status: 'cancelado' })
+        .eq('id', antigoId).eq('conta_id', contaId).eq('tipo', 'agendada').eq('status', 'fila')
+        .select('id').maybeSingle()
+      if (cancErr) {
+        console.error('[agendamentos] cancelar antigo para substituir falhou', { contaId, antigoId, cancErr })
+        return { error: 'Não foi possível salvar. Tente de novo.' }
+      }
+      if (!cancelado) return { error: 'Este envio acabou de sair. Confira em "Já passaram".' }
+      cancelouAntigo = true
+    }
+
+    const { data, error } = await supabase
+      .from('envios_agendados')
+      .insert({ conta_id: contaId, ...colunas })
+      .select('id')
+      .single()
+    if (error) {
+      console.error('[agendamentos] criar substituto do antigo falhou', { contaId, antigoId, error })
+      if (cancelouAntigo) {
+        const { error: voltarErr } = await admin.from('notificacoes_enviadas').update({ status: 'fila' })
+          .eq('id', antigoId).eq('conta_id', contaId).eq('status', 'cancelado')
+        if (voltarErr) console.error('[agendamentos] devolver antigo para a fila falhou', { contaId, antigoId, voltarErr })
+      }
+      return { error: 'Não foi possível salvar. Nada mudou — tente de novo.' }
+    }
+
+    revalidatePath('/agendamentos')
+    return { error: null, id: data.id }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
+  }
+}
+
+/** Agendamento antigo (mensagem avulsa em notificacoes_enviadas): cancelar. */
 export async function cancelarAgendamentoAntigoAction(id: string): Promise<Result> {
   if (!z.string().uuid().safeParse(id).success) return { error: 'Agendamento inválido.' }
   try {

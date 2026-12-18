@@ -7,7 +7,7 @@ import type { Passo } from '@/lib/disparo/passos'
 import { formatarCelular, mascararCelular } from '@/lib/validations/celular'
 import { PassosEditor, midiaSemArquivo, novoPasso, paraEditavel, paraEnvio, type PassoEditavel } from '../../disparos/_components/passos-editor'
 import { acaoIncompleta } from '../../disparos/_components/acoes-editor'
-import { atualizarEnvioAgendadoAction, cancelarAgendamentoAntigoAction, cancelarEnvioAgendadoAction, criarEnvioAgendadoAction } from '../_actions/agendamentos'
+import { atualizarEnvioAgendadoAction, cancelarAgendamentoAntigoAction, cancelarEnvioAgendadoAction, criarEnvioAgendadoAction, substituirAgendamentoAntigoAction } from '../_actions/agendamentos'
 import { NumeroEscolha, numeroPadrao } from '../../_components/numero-escolha'
 import type { NumeroWhatsApp } from '@/lib/whatsapp/conexoes'
 
@@ -25,7 +25,7 @@ export type LinhaAgendamento = {
   erro: string | null
   aviso: string | null
   enviado_em: string | null
-  /** Pendente da tela nova: dados para abrir o formulário de edição. */
+  /** Dados para abrir o formulário: editar (pendente), reagendar (falhou/cancelado) ou agendar de novo (enviado). */
   edicao: { clienteId: string | null; celular: string; nome: string | null; passos: Passo[]; conexaoId: string | null } | null
 }
 type Cliente = { id: string; nome: string; celular: string }
@@ -46,6 +46,14 @@ const dataHora = (iso: string) => new Date(iso).toLocaleString('pt-BR', {
 })
 
 const numeroLegivel = (c: string) => (c ? formatarCelular(c) : '—')
+
+/** O que o formulário faz com a linha: editar o envio, reagendar o que não saiu, ou criar outro igual. */
+function modoDaEdicao(l: LinhaAgendamento): 'editar' | 'reagendar' | 'repetir' {
+  if (l.status === 'pendente') return 'editar'
+  if (l.status === 'enviado') return 'repetir'
+  return 'reagendar'
+}
+const ROTULO_EDICAO = { editar: 'Editar', reagendar: 'Reagendar', repetir: 'Agendar de novo' } as const
 
 export function AgendamentosClient({ linhas, clientes, modelos, numeros }: {
   linhas: LinhaAgendamento[]; clientes: Cliente[]; modelos: Modelo[]; numeros: NumeroWhatsApp[]
@@ -146,10 +154,10 @@ function Secao({ titulo, vazio, linhas, onCancelar, onEditar, cancelando, nomeDo
                   <span className="text-xs text-muted-foreground tabular-nums">{dataHora(l.enviado_em ?? l.agendado_para)}</span>
                   <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${s.cls}`}>{s.rotulo}</span>
                   {l.edicao && (
-                    <button onClick={() => onEditar(l)} aria-label={`Editar envio para ${l.nome ?? numeroLegivel(l.celular)}`}
+                    <button onClick={() => onEditar(l)} aria-label={`${ROTULO_EDICAO[modoDaEdicao(l)]}: envio para ${l.nome ?? numeroLegivel(l.celular)}`}
                       className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground">
                       <Pencil className="h-3.5 w-3.5" />
-                      Editar
+                      {ROTULO_EDICAO[modoDaEdicao(l)]}
                     </button>
                   )}
                   {l.status === 'pendente' && (
@@ -202,7 +210,10 @@ function FormularioAgendamento({ clientes, modelos, numeros, inicial, onFechar }
   const [clienteId, setClienteId] = useState(clienteInicial)
   const [nome, setNome] = useState(ed && !clienteInicial ? ed.nome ?? '' : '')
   const [celular, setCelular] = useState(ed && !clienteInicial ? mascararCelular(ed.celular) : '')
-  const [{ data, hora }, setQuando] = useState(() => (inicial ? horarioDe(inicial.agendado_para) : sugestaoDeHorario()))
+  const modo = inicial ? modoDaEdicao(inicial) : null
+  // Horário que já passou (reagendar, agendar de novo) abre com a sugestão de daqui a uma hora.
+  const [{ data, hora }, setQuando] = useState(() =>
+    inicial && new Date(inicial.agendado_para).getTime() > Date.now() ? horarioDe(inicial.agendado_para) : sugestaoDeHorario())
   const [conexaoId, setConexaoId] = useState(() =>
     ed?.conexaoId && numeros.some(n => n.id === ed.conexaoId) ? ed.conexaoId : numeroPadrao(numeros))
   const [modeloId, setModeloId] = useState('')
@@ -240,7 +251,10 @@ function FormularioAgendamento({ clientes, modelos, numeros, inicial, onFechar }
       conexaoId,
       data, hora,
     }
-    const r = inicial ? await atualizarEnvioAgendadoAction(inicial.id, entrada) : await criarEnvioAgendadoAction(entrada)
+    const r = !inicial ? await criarEnvioAgendadoAction(entrada)
+      : inicial.antigo ? await substituirAgendamentoAntigoAction(inicial.id, entrada)
+      : modo === 'repetir' ? await criarEnvioAgendadoAction(entrada)
+      : await atualizarEnvioAgendadoAction(inicial.id, entrada)
     setSalvando(false)
     if (r.error) { setErro(r.error); return }
     onFechar()
@@ -259,13 +273,28 @@ function FormularioAgendamento({ clientes, modelos, numeros, inicial, onFechar }
       <form onSubmit={agendar} role="dialog" aria-modal="true" aria-labelledby="titulo-agendamento"
         className="fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col border-l border-border bg-card shadow-sm">
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
-          <h2 id="titulo-agendamento" className="text-base font-semibold text-foreground">{inicial ? 'Editar agendamento' : 'Novo agendamento'}</h2>
+          <h2 id="titulo-agendamento" className="text-base font-semibold text-foreground">{modo === 'repetir' ? 'Agendar de novo' : modo === 'reagendar' ? 'Reagendar envio' : inicial ? 'Editar agendamento' : 'Novo agendamento'}</h2>
           <button type="button" onClick={onFechar} aria-label="Fechar" className="rounded-md p-1 text-muted-foreground hover:text-foreground">
             <X className="h-5 w-5" />
           </button>
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+          {inicial?.antigo && modo === 'editar' && (
+            <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              Este agendamento é da versão antiga da tela. Ao salvar, ele passa a ser um agendamento novo, com caixinhas e escolha do WhatsApp, e o antigo é cancelado. Só sai uma mensagem.
+            </p>
+          )}
+          {modo === 'repetir' && (
+            <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              Cria outro agendamento com a mesma mensagem. O envio que já saiu continua no histórico.
+            </p>
+          )}
+          {modo === 'reagendar' && (
+            <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              Escolha o novo dia e hora. Ao salvar, o envio volta para &ldquo;Próximos envios&rdquo;.
+            </p>
+          )}
           <section>
             <p className={LABEL}>Para quem</p>
             <div role="tablist" className="mb-3 flex gap-1 rounded-xl bg-muted p-1">
@@ -363,7 +392,7 @@ function FormularioAgendamento({ clientes, modelos, numeros, inicial, onFechar }
           <button type="submit" disabled={salvando}
             className="flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
             {salvando && <Loader2 className="h-4 w-4 animate-spin" />}
-            {salvando ? 'Salvando…' : inicial ? 'Salvar alterações' : 'Agendar envio'}
+            {salvando ? 'Salvando…' : modo === 'editar' ? 'Salvar alterações' : 'Agendar envio'}
           </button>
           <button type="button" onClick={onFechar} className="rounded-xl border border-border px-4 py-2.5 text-sm text-muted-foreground transition hover:text-foreground">
             Cancelar
