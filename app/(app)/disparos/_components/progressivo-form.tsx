@@ -1,8 +1,8 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Loader2, Upload } from 'lucide-react'
-import { criarProgressivoAction } from '../_actions'
+import { criarProgressivoAction, destinatariosDoRascunhoAction, editarProgressivoAction } from '../_actions'
 import { interpretarLista, quotaDoDia } from '@/lib/disparo/progressivo'
 import { contatosDeVcf, linhasDeTabela, tabelaDeCsv, type ResultadoArquivo } from '@/lib/disparo/arquivo-contatos'
 import { ImportarGrupo } from './importar-grupo'
@@ -39,35 +39,80 @@ function Interruptor({ id, checked, onChange, titulo, descricao }: {
   )
 }
 
-export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVoltar }: {
+/** Progressivo pausado aberto para editar: os valores atuais preenchem o formulário. */
+export type ProgressivoEditavel = {
+  id: string
+  nome: string
+  conexao_id: string | null
+  conexao_ids: string[] | null
+  modelo_id: string | null
+  fluxo_id: string | null
+  janela_inicio: string | null
+  janela_fim: string | null
+  prog_inicio: number | null
+  prog_maximo: number | null
+  prog_dia: number
+  registrar_enviados: boolean
+  excluir_ja_enviados: boolean
+}
+
+export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVoltar, editar, onSalvo }: {
   modelos: ModeloDisparo[]
   fluxos: FluxoDisparo[]
   numeros: NumeroWhatsApp[]
   onConcluido: (pulados: number) => void
   onVoltar: () => void
+  /** Editar um progressivo pausado em vez de criar. */
+  editar?: ProgressivoEditavel
+  /** Depois de salvar a edição: retomou o envio ou ficou pausado. */
+  onSalvo?: (retomou: boolean) => void
 }) {
-  const [nome, setNome]               = useState('')
-  const [conexaoIds, setConexaoIds]   = useState<string[]>(() => { const p = numeroPadrao(numeros); return p ? [p] : [] })
+  const hhmm = (h: string | null, padrao: string) => (h ? h.slice(0, 5) : padrao)
+  const [nome, setNome]               = useState(editar?.nome ?? '')
+  const [conexaoIds, setConexaoIds]   = useState<string[]>(() => {
+    if (editar) return (editar.conexao_ids?.length ? editar.conexao_ids : editar.conexao_id ? [editar.conexao_id] : [])
+      .filter(id => numeros.some(n => n.id === id))
+    const p = numeroPadrao(numeros); return p ? [p] : []
+  })
   // Extração de grupo: os grupos de um número só (o primeiro marcado, ou o escolhido aqui).
   const [numeroGrupo, setNumeroGrupo] = useState('')
   const conexaoGrupo = conexaoIds.includes(numeroGrupo) ? numeroGrupo : conexaoIds[0] ?? ''
   const qtdNumeros = conexaoIds.length
-  const [modeloId, setModeloId]       = useState(modelos.length === 1 ? modelos[0].id : '')
-  const [fluxoId, setFluxoId]         = useState('')
+  const [modeloId, setModeloId]       = useState(() =>
+    editar?.modelo_id && modelos.some(m => m.id === editar.modelo_id) ? editar.modelo_id
+      : modelos.length === 1 ? modelos[0].id : '')
+  const [fluxoId, setFluxoId]         = useState(editar?.fluxo_id ?? '')
   const [lista, setLista]             = useState('')
+  const [carregandoLista, setCarregandoLista] = useState(!!editar)
+  const [processados, setProcessados] = useState(0)
+  const [retomar, setRetomar]         = useState(true)
   const [importando, setImportando]   = useState(false)
   const [resumoImport, setResumoImp]  = useState<string | null>(null)
   const [lendoArquivo, setLendoArquivo] = useState(false)
   const [erroArquivo, setErroArquivo] = useState<string | null>(null)
   const arquivoRef                    = useRef<HTMLInputElement>(null)
-  const [janelaInicio, setJanelaIni]  = useState('09:00')
-  const [janelaFim, setJanelaFim]     = useState('18:00')
-  const [inicio, setInicio]           = useState(1)
-  const [maximo, setMaximo]           = useState(20)
-  const [registrar, setRegistrar]     = useState(true)
-  const [excluir, setExcluir]         = useState(true)
+  const [janelaInicio, setJanelaIni]  = useState(hhmm(editar?.janela_inicio ?? null, '09:00'))
+  const [janelaFim, setJanelaFim]     = useState(hhmm(editar?.janela_fim ?? null, '18:00'))
+  const [inicio, setInicio]           = useState(editar?.prog_inicio ?? 1)
+  const [maximo, setMaximo]           = useState(editar?.prog_maximo ?? 20)
+  const [registrar, setRegistrar]     = useState(editar?.registrar_enviados ?? true)
+  const [excluir, setExcluir]         = useState(editar?.excluir_ja_enviados ?? true)
   const [erro, setErro]               = useState<string | null>(null)
   const [salvando, setSalvando]       = useState(false)
+
+  // Editar: a lista começa com quem ainda vai receber ("Nome; número", na ordem da fila).
+  useEffect(() => {
+    if (!editar) return
+    let vivo = true
+    destinatariosDoRascunhoAction(editar.id).then(r => {
+      if (!vivo) return
+      setCarregandoLista(false)
+      if (r.error) { setErro(r.error); return }
+      setProcessados(r.processados ?? 0)
+      setLista((r.destinatarios ?? []).map(d => (d.nome ? `${d.nome}; ${d.celular}` : d.celular)).join('\n'))
+    })
+    return () => { vivo = false }
+  }, [editar])
 
   const { contatos, invalidas } = useMemo(() => interpretarLista(lista), [lista])
   const dias = diasParaTerminar(contatos.length, inicio, maximo, qtdNumeros)
@@ -125,6 +170,20 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
     if (!modeloId) { setErro('Escolha o modelo com as mensagens do disparo.'); return }
     if (!conexaoIds.length) { setErro('Escolha por qual WhatsApp o disparo vai sair.'); return }
     setSalvando(true)
+    if (editar) {
+      // Qual dos dois botões enviou (o estado ainda não atualizou dentro deste mesmo clique).
+      const querRetomar = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('data-acao') !== 'pausado'
+      setRetomar(querRetomar)
+      const r = await editarProgressivoAction({
+        campanhaId: editar.id, retomar: querRetomar,
+        nome, modeloId, conexaoIds, fluxoId: fluxoId || null, lista, janelaInicio, janelaFim, inicio, maximo,
+        registrarEnviados: registrar, excluirJaEnviados: excluir,
+      })
+      setSalvando(false)
+      if (r.error) { setErro(r.error); return }
+      onSalvo?.(querRetomar)
+      return
+    }
     const r = await criarProgressivoAction({
       nome, modeloId, conexaoIds, fluxoId: fluxoId || null, lista, janelaInicio, janelaFim, inicio, maximo,
       registrarEnviados: registrar, excluirJaEnviados: excluir,
@@ -191,9 +250,17 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
             }}
           />
         )}
+        {editar && processados > 0 && (
+          <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            <span className="tabular-nums">{processados}</span> contato{processados === 1 ? '' : 's'} já {processados === 1 ? 'foi processado' : 'foram processados'} (enviados, falhas ou pulados) e {processados === 1 ? 'fica' : 'ficam'} no histórico. A lista abaixo é só de quem ainda vai receber — quem continua mantém o horário de hoje, e os novos entram no fim da fila.
+          </p>
+        )}
+        {carregandoLista && (
+          <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Trazendo a lista do disparo…</p>
+        )}
         {resumoImport && <p className="text-xs text-muted-foreground">Importado: {resumoImport}.</p>}
         {erroArquivo && <p role="alert" className="text-xs text-destructive">{erroArquivo}</p>}
-        <textarea id="prog-lista" value={lista} onChange={e => setLista(e.target.value)} rows={6}
+        <textarea id="prog-lista" value={lista} onChange={e => setLista(e.target.value)} rows={6} disabled={carregandoLista}
           placeholder={'Maria Souza; 21 99999-0001\nJoão, 5521999990002\n21999990003'}
           className={INPUT + ' resize-y font-mono text-xs'} />
         <p className="text-xs text-muted-foreground">
@@ -231,7 +298,10 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
               <p className="mt-1">No 1º dia saem <span className="font-medium text-foreground tabular-nums">{totalPrimeiroDia}</span> no total ({inicio} por cada um dos {qtdNumeros} números).</p>
             )}
             <p className="mt-1">Cada contato recebe num horário aleatório entre {janelaInicio} e {janelaFim}, espaçado dos outros.</p>
-            {dias > 0 && (
+            {editar && (
+              <p className="mt-1">O ciclo continua de onde parou (dia <span className="tabular-nums">{editar.prog_dia}</span>). Mudanças no ritmo, na janela e nos números valem a partir do próximo sorteio diário.</p>
+            )}
+            {dias > 0 && !editar && (
               <p className="mt-1">A lista termina em cerca de <span className="font-medium text-foreground tabular-nums">{dias}</span> dia{dias === 1 ? '' : 's'} com o WhatsApp conectado.</p>
             )}
           </div>
@@ -254,13 +324,27 @@ export function ProgressivoForm({ modelos, fluxos, numeros, onConcluido, onVolta
       <div className="flex gap-3 border-t border-border pt-4" style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom, 0px))' }}>
         <button type="button" onClick={onVoltar}
           className="rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent">
-          ← Voltar
+          {editar ? 'Fechar' : '← Voltar'}
         </button>
-        <button type="submit" disabled={salvando || contatos.length === 0 || !modeloId || !qtdNumeros}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
-          {salvando && <Loader2 className="h-4 w-4 animate-spin" />}
-          {salvando ? 'Iniciando…' : `Iniciar disparo para ${contatos.length}`}
-        </button>
+        {editar ? (
+          <>
+            <button type="submit" data-acao="pausado" disabled={salvando || carregandoLista || contatos.length === 0 || !modeloId || !qtdNumeros}
+              className="rounded-xl border border-border px-3 py-3 text-sm text-muted-foreground transition hover:bg-accent disabled:opacity-50">
+              {salvando && !retomar ? 'Salvando…' : 'Salvar pausado'}
+            </button>
+            <button type="submit" data-acao="retomar" disabled={salvando || carregandoLista || contatos.length === 0 || !modeloId || !qtdNumeros}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
+              {salvando && retomar && <Loader2 className="h-4 w-4 animate-spin" />}
+              {salvando && retomar ? 'Retomando…' : `Salvar e retomar (${contatos.length})`}
+            </button>
+          </>
+        ) : (
+          <button type="submit" disabled={salvando || contatos.length === 0 || !modeloId || !qtdNumeros}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
+            {salvando && <Loader2 className="h-4 w-4 animate-spin" />}
+            {salvando ? 'Iniciando…' : `Iniciar disparo para ${contatos.length}`}
+          </button>
+        )}
       </div>
     </form>
   )

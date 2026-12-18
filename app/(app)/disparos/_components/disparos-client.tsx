@@ -112,9 +112,10 @@ function ModalNovaCampanha({
   onFechar: () => void
 }) {
   const [conexaoId, setConexaoId]       = useState(() => rascunho?.conexao_id ?? numeroPadrao(numeros))
-  const [step, setStep]                 = useState<'tipo' | 1 | 2 | 'progressivo'>(rascunho ? 1 : 'tipo')
+  const editandoProgressivo = rascunho?.tipo === 'progressivo'
+  const [step, setStep]                 = useState<'tipo' | 1 | 2 | 'progressivo'>(editandoProgressivo ? 'progressivo' : rascunho ? 1 : 'tipo')
   const [campanhaId, setCampanhaId]     = useState<string | null>(rascunho?.id ?? null)
-  const [carregandoLista, setCarregandoLista] = useState(!!rascunho && rascunho.total_destinatarios > 0)
+  const [carregandoLista, setCarregandoLista] = useState(!!rascunho && !editandoProgressivo && rascunho.total_destinatarios > 0)
   const pausada = rascunho?.status === 'pausada'
   const [processados, setProcessados] = useState(0)
   const [retomada, setRetomada]       = useState(false)
@@ -179,7 +180,7 @@ function ModalNovaCampanha({
   // Só uma vez: a página se atualiza sozinha e não pode desfazer o que a pessoa já mexeu.
   const listaCarregada = useRef(false)
   useEffect(() => {
-    if (!rascunho || rascunho.total_destinatarios === 0 || listaCarregada.current) return
+    if (!rascunho || rascunho.tipo === 'progressivo' || rascunho.total_destinatarios === 0 || listaCarregada.current) return
     listaCarregada.current = true
     let vivo = true
     let chegou = false
@@ -274,7 +275,7 @@ function ModalNovaCampanha({
 
   const titulo = enviada ? (retomada ? 'Disparo retomado' : 'Disparo iniciado')
     : step === 'tipo' ? 'Novo disparo'
-    : step === 'progressivo' ? 'Disparo progressivo'
+    : step === 'progressivo' ? (editandoProgressivo ? 'Editar disparo progressivo' : 'Disparo progressivo')
     : step === 1 ? (pausada ? 'Editar disparo' : rascunho ? 'Continuar disparo' : 'Nova campanha')
     : pausada ? 'Quem ainda vai receber' : 'Selecionar destinatários'
 
@@ -345,8 +346,10 @@ function ModalNovaCampanha({
             modelos={modelos}
             fluxos={fluxos}
             numeros={numeros}
-            onVoltar={() => setStep('tipo')}
+            editar={editandoProgressivo ? rascunho : undefined}
+            onVoltar={() => (editandoProgressivo ? onFechar() : setStep('tipo'))}
             onConcluido={n => { setPulados(n); setEnviada(true) }}
+            onSalvo={retomou => { if (retomou) { setRetomada(true); setEnviada(true) } else onFechar() }}
           />
         ) : step === 1 ? (
           <form onSubmit={handleCriar} className="space-y-4 p-5">
@@ -795,7 +798,7 @@ export function DisparosClient({
 
                     {/* Ações */}
                     <div className="flex shrink-0 gap-2">
-                      {(c.status === 'rascunho' || c.status === 'pausada') && c.tipo === 'normal' && (
+                      {((c.status === 'rascunho' && c.tipo === 'normal') || c.status === 'pausada') && (
                         <button
                           onClick={() => setContinuar(c)}
                           aria-label={`${c.status === 'rascunho' ? 'Continuar' : 'Editar'} ${c.nome}`}

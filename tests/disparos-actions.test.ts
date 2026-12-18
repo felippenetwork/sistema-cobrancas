@@ -18,7 +18,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/conta', () => ({ getConta: async () => ({ supabase: mocks.db.atual, contaId: CONTA, userId: 'u1' }) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => mocks.db.atual }))
 
-import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, reiniciarCampanhaAction, retomarCampanhaAction, salvarListaRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
+import { adicionarDestinatariosAction, criarCampanhaAction, destinatariosDoRascunhoAction, editarProgressivoAction, reiniciarCampanhaAction, retomarCampanhaAction, salvarListaRascunhoAction, criarProgressivoAction, relatorioCampanhaAction } from '@/app/(app)/disparos/_actions'
 import { atualizarModeloAction, criarModeloAction, excluirModeloAction } from '@/app/(app)/wa-templates/_actions'
 
 const base = {
@@ -372,6 +372,74 @@ describe('editar e reiniciar disparo em andamento', () => {
     db.linhas('conexoes')[0].status = 'conectado'
     expect((await retomarCampanhaAction(CAMP)).error).toBeNull()
     expect(db.linhas('campanhas_wa')[0].status).toBe('enviando')
+  })
+})
+
+describe('editar disparo progressivo pausado', () => {
+  const PROG = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+  const hoje = '2026-12-18T15:00:00.000Z'
+  const dest = (ordem: number, celular: string, status: string, extra: Record<string, unknown> = {}) =>
+    ({ id: `p${ordem}`, campanha_id: PROG, conta_id: CONTA, ordem, celular, nome: `C${ordem}`, status, conexao_id: null, agendado_para: null, ...extra })
+  const edicao = (extra: Partial<Parameters<typeof editarProgressivoAction>[0]> = {}) => ({
+    ...base, campanhaId: PROG, retomar: false, nome: 'Prog editado', conexaoIds: [NUMERO_2], modeloId: MODELO,
+    lista: 'C1 novo nome; 5521900000001\n5521900000002\nNova; 21911112222\n5521900000000', inicio: 3, maximo: 30,
+    janelaInicio: '10:00', janelaFim: '17:00', ...extra,
+  })
+
+  beforeEach(() => {
+    db.linhas('campanhas_wa').push({
+      id: PROG, conta_id: CONTA, nome: 'Prog', status: 'pausada', tipo: 'progressivo', modelo_id: MODELO_ANTIGO,
+      conexao_id: NUMERO, conexao_ids: [NUMERO], prog_inicio: 1, prog_maximo: 20, prog_dia: 4, prog_planejado_em: '2026-12-18',
+      janela_inicio: '09:00', janela_fim: '18:00', total_destinatarios: 4,
+    })
+    db.linhas('campanha_destinatarios').push(
+      dest(0, '5521900000000', 'enviado', { conexao_id: NUMERO }),
+      dest(1, '5521900000001', 'pendente', { conexao_id: NUMERO, agendado_para: hoje }),
+      dest(2, '5521900000002', 'pendente'),
+      dest(3, '5521900000003', 'pendente'),
+    )
+  })
+
+  it('abre com quem ainda vai receber e quantos já foram processados', async () => {
+    const r = await destinatariosDoRascunhoAction(PROG)
+    expect(r.processados).toBe(1)
+    expect(r.destinatarios?.map(d => d.celular)).toEqual(['5521900000001', '5521900000002', '5521900000003'])
+  })
+
+  it('salva tudo, mantém o ciclo, preserva histórico, tira/inclui contatos e libera horário de número que saiu', async () => {
+    expect((await editarProgressivoAction(edicao())).error).toBeNull()
+    expect(db.linhas('campanhas_wa')[0]).toMatchObject({
+      status: 'pausada', nome: 'Prog editado', conexao_id: NUMERO_2, conexao_ids: [NUMERO_2], modelo_id: MODELO, passos: [texto, imagem(CONTA)],
+      prog_inicio: 3, prog_maximo: 30, prog_dia: 4, janela_inicio: '10:00', janela_fim: '17:00', total_destinatarios: 4,
+    })
+    expect(db.linhas('campanha_destinatarios').map(d => [d.ordem, d.celular, d.nome, d.status, d.conexao_id, d.agendado_para])).toEqual([
+      [0, '5521900000000', 'C0', 'enviado', NUMERO, null],     // histórico intacto (e não volta para a fila)
+      [1, '5521900000001', 'C1 novo nome', 'pendente', null, null], // estava agendado no número que saiu
+      [2, '5521900000002', null, 'pendente', null, null],          // linha sem nome = nome apagado
+      [4, '5521911112222', 'Nova', 'pendente', undefined, undefined], // novo no fim da fila
+    ])
+  })
+
+  it('quem fica no mesmo número mantém o horário de hoje; "Salvar e retomar" volta a enviar', async () => {
+    expect((await editarProgressivoAction(edicao({ conexaoIds: [NUMERO, NUMERO_2], retomar: true }))).error).toBeNull()
+    expect(db.linhas('campanha_destinatarios').find(d => d.celular === '5521900000001')).toMatchObject({ conexao_id: NUMERO, agendado_para: hoje })
+    expect(db.linhas('campanhas_wa')[0].status).toBe('enviando')
+  })
+
+  it('salvar pausado aceita número desconectado; retomar não', async () => {
+    db.linhas('conexoes')[1].status = 'desconectado'
+    expect((await editarProgressivoAction(edicao({ retomar: true }))).error).toMatch(/não está conectado/)
+    expect(db.linhas('campanhas_wa')[0].status).toBe('pausada')
+    expect((await editarProgressivoAction(edicao())).error).toBeNull()
+  })
+
+  it('não edita em andamento, de outra conta, nem lista só com quem já recebeu', async () => {
+    expect((await editarProgressivoAction(edicao({ lista: '5521900000000' }))).error).toMatch(/Reiniciar/)
+    db.linhas('campanhas_wa')[0].status = 'enviando'
+    expect((await editarProgressivoAction(edicao())).error).toMatch(/Pause/)
+    expect((await editarProgressivoAction(edicao({ campanhaId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }))).error).toBe('Disparo não encontrado.')
+    expect((await editarProgressivoAction(edicao({ conexaoIds: [NUMERO_OUTRA] }))).error).toMatch(/Pause|não encontrado/)
+    expect(db.linhas('campanha_destinatarios')).toHaveLength(4)
   })
 })
 

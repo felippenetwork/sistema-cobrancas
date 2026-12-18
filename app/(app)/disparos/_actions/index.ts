@@ -257,7 +257,10 @@ export async function destinatariosDoRascunhoAction(campanhaId: string): Promise
       return { error: 'Não foi possível abrir o disparo. Tente de novo.' }
     }
     if (!campanha) return { error: 'Disparo não encontrado.' }
-    if (!(STATUS_EDITAVEIS as readonly string[]).includes(campanha.status) || campanha.tipo === 'progressivo') return { error: MSG_NAO_EDITAVEL }
+    const editavel = campanha.tipo === 'progressivo'
+      ? campanha.status === 'pausada'
+      : (STATUS_EDITAVEIS as readonly string[]).includes(campanha.status)
+    if (!editavel) return { error: MSG_NAO_EDITAVEL }
 
     const { data, error } = await supabase
       .from('campanha_destinatarios')
@@ -330,7 +333,7 @@ async function numeroEscolhido(supabase: Supabase, contaId: string, conexaoId: s
  * Números do progressivo: pelo menos um, todos desta conta (de outra conta = "não encontrado") e
  * pelo menos um conectado agora — o desconectado só não recebe cota enquanto estiver fora.
  */
-async function numerosEscolhidos(supabase: Supabase, contaId: string, conexaoIds: string[]): Promise<{ ids: string[] } | { erro: string }> {
+async function numerosEscolhidos(supabase: Supabase, contaId: string, conexaoIds: string[], exigirConectado = true): Promise<{ ids: string[] } | { erro: string }> {
   const ids = [...new Set(conexaoIds)]
   if (!ids.length) return { erro: 'Escolha por qual WhatsApp o disparo vai sair.' }
   if (!ids.every(id => z.string().uuid().safeParse(id).success)) return { erro: 'Número de WhatsApp não encontrado.' }
@@ -340,7 +343,7 @@ async function numerosEscolhidos(supabase: Supabase, contaId: string, conexaoIds
     return { erro: 'Não foi possível ler os números de WhatsApp. Tente de novo.' }
   }
   if ((data ?? []).length !== ids.length) return { erro: 'Número de WhatsApp não encontrado.' }
-  if (!(data ?? []).some(c => c.status === 'conectado')) {
+  if (exigirConectado && !(data ?? []).some(c => c.status === 'conectado')) {
     return { erro: ids.length > 1 ? 'Nenhum dos WhatsApps escolhidos está conectado. Conecte em Conexão WA.' : 'O WhatsApp escolhido não está conectado. Conecte em Conexão WA.' }
   }
   return { ids }
@@ -567,6 +570,124 @@ export async function criarProgressivoAction(input: NovoProgressivo): Promise<{ 
 
     revalidatePath('/disparos')
     return { error: null, pulados }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
+  }
+}
+
+/**
+ * Editar progressivo PAUSADO: nome, números, modelo, chatbot, ritmo, janela, opções e a lista de
+ * quem ainda vai receber. O ciclo continua de onde estava (prog_dia). Quem fica na lista mantém o
+ * horário já sorteado para hoje; contatos novos entram no fim da fila; quem estava agendado hoje
+ * num número que saiu do disparo volta para o sorteio do próximo dia. Enviados, falhas e pulados
+ * ficam no histórico (número já processado não entra de novo — para isso, "Reiniciar").
+ */
+export async function editarProgressivoAction(input: NovoProgressivo & { campanhaId: string; retomar: boolean }): Promise<{ error: string | null }> {
+  try {
+    if (!z.string().uuid().safeParse(input.campanhaId).success) return { error: 'Disparo não encontrado.' }
+    const parsed = schemaProgressivo.safeParse(input)
+    if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' }
+    const d = parsed.data
+    const campanhaId = input.campanhaId
+
+    const { contatos } = interpretarLista(d.lista)
+    if (!contatos.length) return { error: 'A lista precisa ter pelo menos um número válido de quem ainda vai receber.' }
+
+    const { supabase, contaId } = await getConta()
+    const { data: campanha, error: campErr } = await supabase
+      .from('campanhas_wa').select('id, status, tipo').eq('id', campanhaId).eq('conta_id', contaId).maybeSingle()
+    if (campErr) {
+      console.error('[disparos] leitura do progressivo para editar falhou', { contaId, campanhaId, campErr })
+      return { error: 'Não foi possível ler o disparo. Tente de novo.' }
+    }
+    if (!campanha) return { error: 'Disparo não encontrado.' }
+    if (campanha.tipo !== 'progressivo' || campanha.status !== 'pausada') return { error: MSG_NAO_EDITAVEL }
+
+    // Salvar pausado aceita número desconectado; retomar precisa de pelo menos um conectado.
+    const numeros = await numerosEscolhidos(supabase, contaId, d.conexaoIds, input.retomar)
+    if ('erro' in numeros) return { error: numeros.erro }
+    const seq = await sequenciaDoModelo(supabase, contaId, d.modeloId)
+    if ('erro' in seq) return { error: seq.erro }
+    const fluxo = await fluxoDaConta(supabase, contaId, d.fluxoId)
+    if (typeof fluxo === 'object' && fluxo !== null) return { error: fluxo.erro }
+
+    const { data: linhas, error: listaErr } = await supabase
+      .from('campanha_destinatarios')
+      .select('id, celular, nome, ordem, status, conexao_id, agendado_para')
+      .eq('campanha_id', campanhaId)
+      .eq('conta_id', contaId)
+      .range(0, 9999)
+    if (listaErr) {
+      console.error('[disparos] leitura da lista do progressivo falhou', { contaId, campanhaId, listaErr })
+      return { error: 'Não foi possível ler a lista do disparo. Tente de novo.' }
+    }
+    const processados = (linhas ?? []).filter(l => l.status !== 'pendente')
+    const pendentes   = new Map((linhas ?? []).filter(l => l.status === 'pendente').map(l => [l.celular, l]))
+    const jaProcessado = new Set(processados.map(l => l.celular))
+    const novaLista = contatos.filter(c => !jaProcessado.has(c.celular))
+    if (!novaLista.length) return { error: 'Todos os números da lista já foram processados neste disparo. Para mandar de novo, use Reiniciar.' }
+    if (novaLista.length + processados.length > 10_000) return { error: 'O disparo pode ter no máximo 10.000 números.' }
+    const naNovaLista = new Set(novaLista.map(c => c.celular))
+
+    const falhou = (etapa: string, error: unknown) => {
+      console.error(`[disparos] editar progressivo: ${etapa} falhou`, { contaId, campanhaId, error })
+      return { error: 'Não foi possível salvar todas as alterações. O disparo continua pausado — tente de novo.' }
+    }
+
+    // 1. Sai da lista quem foi tirado.
+    const tirar = [...pendentes.values()].filter(l => !naNovaLista.has(l.celular)).map(l => l.id)
+    for (let i = 0; i < tirar.length; i += LOTE) {
+      const { error } = await supabase.from('campanha_destinatarios').delete()
+        .eq('campanha_id', campanhaId).eq('conta_id', contaId).eq('status', 'pendente').in('id', tirar.slice(i, i + LOTE))
+      if (error) return falhou('tirar contatos', error)
+    }
+
+    // 2. Quem fica com nome trocado.
+    for (const c of novaLista) {
+      const atual = pendentes.get(c.celular)
+      if (!atual || (atual.nome ?? null) === (c.nome ?? null)) continue
+      const { error } = await supabase.from('campanha_destinatarios').update({ nome: c.nome })
+        .eq('id', atual.id).eq('conta_id', contaId).eq('status', 'pendente')
+      if (error) return falhou('trocar nome', error)
+    }
+
+    // 3. Novos entram no fim da fila.
+    const maxOrdem = (linhas ?? []).reduce((m, l) => Math.max(m, l.ordem ?? -1), -1)
+    const novos = novaLista.filter(c => !pendentes.has(c.celular)).map((c, i) => ({
+      campanha_id: campanhaId, conta_id: contaId, celular: c.celular, nome: c.nome, ordem: maxOrdem + 1 + i, status: 'pendente' as const,
+    }))
+    for (let i = 0; i < novos.length; i += LOTE) {
+      const { error } = await supabase.from('campanha_destinatarios').insert(novos.slice(i, i + LOTE))
+      if (error) return falhou('incluir contatos', error)
+    }
+
+    // 4. Agendados num número que saiu do disparo: voltam para o sorteio do próximo dia.
+    const ficaram = new Set(numeros.ids)
+    const orfaos = [...pendentes.values()]
+      .filter(l => naNovaLista.has(l.celular) && l.agendado_para && l.conexao_id && !ficaram.has(l.conexao_id))
+      .map(l => l.id)
+    for (let i = 0; i < orfaos.length; i += LOTE) {
+      const { error } = await supabase.from('campanha_destinatarios').update({ agendado_para: null, conexao_id: null })
+        .eq('campanha_id', campanhaId).eq('conta_id', contaId).eq('status', 'pendente').in('id', orfaos.slice(i, i + LOTE))
+      if (error) return falhou('liberar horários', error)
+    }
+
+    const { error: updErr } = await supabase
+      .from('campanhas_wa')
+      .update({
+        nome: d.nome, conexao_id: numeros.ids[0], conexao_ids: numeros.ids, modelo_id: d.modeloId, passos: seq.passos,
+        fluxo_id: fluxo, acoes: d.acoes ?? seq.acoes, janela_inicio: d.janelaInicio, janela_fim: d.janelaFim,
+        prog_inicio: d.inicio, prog_maximo: d.maximo, registrar_enviados: d.registrarEnviados, excluir_ja_enviados: d.excluirJaEnviados,
+        total_destinatarios: novaLista.length + processados.length,
+        ...(input.retomar ? { status: 'enviando' } : {}),
+      })
+      .eq('id', campanhaId)
+      .eq('conta_id', contaId)
+      .eq('status', 'pausada')
+    if (updErr) return falhou('salvar disparo', updErr)
+
+    revalidatePath('/disparos')
+    return { error: null }
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'Erro desconhecido.' }
   }
