@@ -8,6 +8,7 @@ import { atualizarClienteAction, excluirClienteAction } from '../_actions/client
 import { formatarCPF } from '@/lib/validations/cpf'
 import { mascararCelular, DDIS, extrairDDI } from '@/lib/validations/celular'
 import { createClient } from '@/lib/supabase/client'
+import { CampoUsuarioPainel } from '../_components/CampoUsuarioPainel'
 import { useParams } from 'next/navigation'
 
 const INPUT = 'w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary focus:ring-offset-1 focus:ring-offset-card'
@@ -16,6 +17,7 @@ const LABEL = 'block text-xs font-medium uppercase tracking-wide text-muted-fore
 type Cliente = {
   id: string; nome: string; sobrenome: string | null
   celular: string; cpf: string | null; email: string | null
+  usuario_painel: string | null
 }
 
 export default function EditarClientePage() {
@@ -30,7 +32,7 @@ export default function EditarClientePage() {
     const supabase = createClient()
     supabase
       .from('clientes')
-      .select('id, nome, sobrenome, celular, cpf, email')
+      .select('id, nome, sobrenome, celular, cpf, email, usuario_painel')
       .eq('id', id)
       .single()
       .then(({ data }) => {
@@ -128,6 +130,8 @@ export default function EditarClientePage() {
               <label className={LABEL}>E-mail</label>
               <input type="email" name="email" defaultValue={cliente.email ?? ''} className={INPUT} />
             </div>
+
+            <CampoUsuarioPainel valorInicial={cliente.usuario_painel} />
 
             {state.error && (
               <p className="rounded-md bg-destructive-bg px-3 py-2 text-sm text-destructive">{state.error}</p>

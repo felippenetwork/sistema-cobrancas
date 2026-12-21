@@ -38,7 +38,7 @@ type CobrancaRow = {
   qtd_parcelas: number | null
   observacao: string | null
   created_at: string
-  clientes: { id: string; nome: string; sobrenome: string | null; celular: string }
+  clientes: { id: string; nome: string; sobrenome: string | null; celular: string; usuario_painel: string | null }
   parcelas: Parcela[]
 }
 
@@ -191,6 +191,7 @@ export function CobrancasTable({ cobrancas }: { cobrancas: CobrancaRow[] }) {
                           createdAt:         c.created_at,
                           recorrente:        c.recorrente,
                           proximoVencimento: calcProximoVencimento(proxima.data_vencimento),
+                          usuarioPainel:     cli.usuario_painel,
                         })}
                         className="flex h-7 w-7 items-center justify-center rounded-md bg-success-bg text-success transition hover:opacity-80"
                       >

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { validarCPF, normalizarCPF } from '@/lib/validations/cpf'
 import { normalizarCelular } from '@/lib/validations/celular'
+import { painelHabilitadoPara } from '@/lib/painel-iptv/config'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 
@@ -39,7 +40,25 @@ function extrairCampos(formData: FormData) {
     celRaw:          ((formData.get('celular')          as string) ?? '').trim(),
     ddi:             ((formData.get('ddi')              as string) ?? '55').trim() || '55',
     email:           ((formData.get('email')            as string) ?? '').trim().toLowerCase(),
+    // Campo fora do formulário (ainda carregando ou conta sem painel) = não mexer no valor salvo.
+    usuarioPainel:   formData.has('usuario_painel') ? ((formData.get('usuario_painel') as string) ?? '').trim() : undefined,
   }
+}
+
+// Usuário do cliente no painel IPTV — só para a conta que usa o painel (lib/painel-iptv/config.ts).
+// undefined = não mexer na coluna (contas sem painel); null = cliente fora do painel.
+function usuarioPainelDoForm(contaId: string, campos: ReturnType<typeof extrairCampos>) {
+  const u = campos.usuarioPainel
+  if (u === undefined || !painelHabilitadoPara(contaId)) return { valor: undefined }
+  if (!u) return { valor: null }
+  if (u.length > 60 || /\s/.test(u)) return { error: 'Usuário no painel inválido: sem espaços, até 60 caracteres.' }
+  return { valor: u }
+}
+
+// A conta usa o painel IPTV? (mostra o campo "Usuário no painel" no formulário)
+export async function usaPainelIptvAction(): Promise<boolean> {
+  const { contaId } = await getConta()
+  return painelHabilitadoPara(contaId)
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
@@ -78,6 +97,8 @@ export async function criarClienteAction(
     const validated = validarCampos(campos)
     if ('error' in validated) return validated as ActionState
     const { cpf, celular } = validated
+    const painel = usuarioPainelDoForm(contaId, campos)
+    if ('error' in painel) return { error: painel.error ?? null }
 
     // Verificar limite de clientes do plano
     const { count } = await supabase
@@ -108,6 +129,7 @@ export async function criarClienteAction(
       celular,
       cpf:              cpf ?? null,
       email:            campos.email || null,
+      ...(painel.valor !== undefined && { usuario_painel: painel.valor }),
     }).select('id').single()
     if (error) return { error: error.message }
 
@@ -137,6 +159,8 @@ export async function atualizarClienteAction(
     const validated = validarCampos(campos)
     if ('error' in validated) return validated as ActionState
     const { cpf, celular } = validated
+    const painel = usuarioPainelDoForm(contaId, campos)
+    if ('error' in painel) return { error: painel.error ?? null }
 
     // CPF único excluindo o próprio cliente — só verifica se foi informado
     if (cpf) {
@@ -158,6 +182,7 @@ export async function atualizarClienteAction(
         celular,
         cpf:             cpf ?? null,
         email:           campos.email || null,
+        ...(painel.valor !== undefined && { usuario_painel: painel.valor }),
       })
       .eq('id', clienteId)
       .eq('conta_id', contaId)   // defesa em profundidade — não confiar só no RLS (ISO-N3)

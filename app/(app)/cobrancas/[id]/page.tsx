@@ -21,7 +21,7 @@ type Cobranca = {
   id: string; valor_mensalidade: string; recorrente: boolean
   dia_pagamento: number; observacao: string | null; status: string
   created_at: string
-  clientes: { nome: string; sobrenome: string; celular: string; email: string }
+  clientes: { nome: string; sobrenome: string; celular: string; email: string; usuario_painel: string | null }
   parcelas: Parcela[]
 }
 
@@ -109,7 +109,7 @@ export default function CobrancaDetailPage() {
     const { data } = await sb
       .from('cobrancas')
       .select(`id, valor_mensalidade, recorrente, dia_pagamento, observacao, status, created_at,
-        clientes!inner (nome, sobrenome, celular, email),
+        clientes!inner (nome, sobrenome, celular, email, usuario_painel),
         parcelas (id, numero, valor, data_vencimento, status, data_pagamento, observacao)`)
       .eq('id', id)
       .single()
@@ -213,6 +213,7 @@ export default function CobrancaDetailPage() {
                                 createdAt:         cobranca.created_at,
                                 recorrente:        cobranca.recorrente,
                                 proximoVencimento: calcProximoVencimento(p.data_vencimento),
+                                usuarioPainel:     cli.usuario_painel,
                               })}
                               className="rounded p-1 text-success hover:bg-success-bg"
                             >

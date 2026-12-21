@@ -1,4 +1,4 @@
-// Espelho do schema em supabase/migrations/*, mantido À MÃO (última sincronização: migration 0047).
+// Espelho do schema em supabase/migrations/*, mantido À MÃO (última sincronização: migration 0048).
 // Toda migration que cria/altera tabela ou coluna atualiza este arquivo na MESMA tarefa — tabela ou
 // coluna faltando aqui vira `as any` no código (foi assim que cobrancas_pix e mensagens_rapidas
 // ficaram sem tipo). Para regenerar do banco real (precisa de SUPABASE_ACCESS_TOKEN):
@@ -108,6 +108,7 @@ export type Database = {
           optout_email: boolean
           sobrenome: string | null
           updated_at: string
+          usuario_painel: string | null
         }
         Insert: {
           celular: string
@@ -121,6 +122,7 @@ export type Database = {
           optout_email?: boolean
           sobrenome?: string | null
           updated_at?: string
+          usuario_painel?: string | null
         }
         Update: {
           celular?: string
@@ -134,6 +136,7 @@ export type Database = {
           optout_email?: boolean
           sobrenome?: string | null
           updated_at?: string
+          usuario_painel?: string | null
         }
         Relationships: [{ foreignKeyName: 'clientes_conta_id_fkey'; columns: ['conta_id']; isOneToOne: false; referencedRelation: 'contas'; referencedColumns: ['id'] }]
       }
@@ -610,6 +613,45 @@ export type Database = {
         Insert: { dominio_email_operador?: string | null; id?: number; updated_at?: string }
         Update: { dominio_email_operador?: string | null; id?: number; updated_at?: string }
         Relationships: []
+      }
+      renovacoes_painel: {
+        Row: {
+          id: string
+          conta_id: string
+          cliente_id: string
+          parcela_id: string
+          usuario_painel: string
+          meses: number
+          status: 'processando' | 'renovado' | 'falhou'
+          erro: string | null
+          vencimento_antes: string | null
+          vencimento_painel: string | null
+          criado_em: string
+          atualizado_em: string
+        }
+        Insert: {
+          id?: string
+          conta_id: string
+          cliente_id: string
+          parcela_id: string
+          usuario_painel: string
+          meses: number
+          status?: 'processando' | 'renovado' | 'falhou'
+          erro?: string | null
+          vencimento_antes?: string | null
+          vencimento_painel?: string | null
+          criado_em?: string
+          atualizado_em?: string
+        }
+        Update: {
+          usuario_painel?: string
+          status?: 'processando' | 'renovado' | 'falhou'
+          erro?: string | null
+          vencimento_antes?: string | null
+          vencimento_painel?: string | null
+          atualizado_em?: string
+        }
+        Relationships: [{ foreignKeyName: 'renovacoes_painel_cliente_id_fkey'; columns: ['cliente_id']; isOneToOne: false; referencedRelation: 'clientes'; referencedColumns: ['id'] }]
       }
       saudacoes: {
         Row: { conta_id: string; created_at: string; id: string; texto: string }

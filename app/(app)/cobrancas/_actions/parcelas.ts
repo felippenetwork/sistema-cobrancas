@@ -11,6 +11,8 @@ import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { calcularVencimento } from '@/lib/utils/parcelas'
 import { enviarWhatsAppImediato } from '@/lib/whatsapp/enviar-imediato'
+import { painelHabilitadoPara, MESES_RENOVACAO_MAX } from '@/lib/painel-iptv/config'
+import { renovarAposBaixa, tentarRenovarDeNovo, type ResultadoRenovacao } from '@/lib/painel-iptv/renovar'
 
 const schemaId = z.string().uuid()
 
@@ -52,7 +54,7 @@ export async function cobrarManualAction(formData: FormData) {
   revalidatePath(`/cobrancas/${parcela.cobranca_id}`)
 }
 
-export type ActionState = { error: string | null; success?: boolean }
+export type ActionState = { error: string | null; success?: boolean; painel?: ResultadoRenovacao }
 
 async function requireUser() {
   const supabase = await createClient()
@@ -220,6 +222,29 @@ export async function baixarParcelaComConfirmacaoAction(
   const { supabase, contaId } = await requireUser()
   const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
 
+  // Renovação no painel IPTV: validada ANTES da baixa — depois dela, um erro aqui deixaria o
+  // pagamento registrado sem a renovação que o usuário pediu. 0 = "não renovar desta vez".
+  let renovacao: { usuarioPainel: string; meses: number } | null = null
+  if (painelHabilitadoPara(contaId)) {
+    const { data: cobCli, error: cobCliErr } = await supabase
+      .from('cobrancas').select('clientes!inner(usuario_painel)')
+      .eq('id', cobrancaId).eq('conta_id', contaId).maybeSingle()
+    if (cobCliErr) {
+      console.error('[baixarComConfirmacao] ler usuario_painel', cobCliErr, { cobrancaId, contaId })
+      return { error: 'Não foi possível registrar o pagamento. Tente novamente.' }
+    }
+    const usuarioPainel = cobCli?.clientes.usuario_painel ?? null
+    if (usuarioPainel) {
+      // Sem resposta (campo ausente/vazio) NÃO vira 0: Number(null) === 0 pularia a pergunta.
+      const bruto = formData.get('meses_painel')
+      const meses = typeof bruto === 'string' && bruto.trim() !== '' ? Number(bruto) : NaN
+      if (!Number.isInteger(meses) || meses < 0 || meses > MESES_RENOVACAO_MAX) {
+        return { error: 'Escolha quantos meses renovar no painel (ou "Não renovar").' }
+      }
+      if (meses > 0) renovacao = { usuarioPainel, meses }
+    }
+  }
+
   // Passos 1-4: baixar parcela atomicamente via RPC
   const admin = createAdminClient()
   const { data: rpcData, error: rpcErr } = await admin.rpc('baixar_parcela', {
@@ -330,9 +355,22 @@ export async function baixarParcelaComConfirmacaoAction(
     }
   }
 
+  // Passo 7: renovar no painel IPTV (pagamento já registrado; falha aqui não desfaz a baixa).
+  const painel = renovacao && clienteId
+    ? await renovarAposBaixa(supabase, { contaId, clienteId, parcelaId, ...renovacao })
+    : undefined
+
   revalidatePath('/cobrancas')
   revalidatePath(`/cobrancas/${cobrancaIdFinal}`)
-  return { error: null, success: true }
+  return { error: null, success: true, painel }
+}
+
+// ── Tentar renovar no painel de novo (botão do modal após falha) ─────────────
+export async function renovarNoPainelDeNovoAction(parcelaId: string): Promise<ResultadoRenovacao> {
+  if (!schemaId.safeParse(parcelaId).success) return { ok: false, mensagem: 'Parcela inválida.', podeTentarDeNovo: false }
+  const { supabase, contaId } = await requireUser()
+  if (!painelHabilitadoPara(contaId)) return { ok: false, mensagem: 'Renovação no painel indisponível.', podeTentarDeNovo: false }
+  return tentarRenovarDeNovo(supabase, contaId, parcelaId)
 }
 
 // ── Editar parcela (vencimento, valor, observação) ───────────────────────────

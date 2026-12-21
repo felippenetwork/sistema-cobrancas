@@ -32,7 +32,7 @@ export default async function CobrancasPage({
 
     supabase.from('cobrancas').select(`
       id, valor_mensalidade, recorrente, qtd_parcelas, observacao, created_at,
-      clientes!inner (id, nome, sobrenome, celular),
+      clientes!inner (id, nome, sobrenome, celular, usuario_painel),
       parcelas (id, numero, valor, data_vencimento, status, data_pagamento)
     `).eq('status', 'ativa').order('created_at', { ascending: false }),
 
